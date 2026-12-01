@@ -28,9 +28,11 @@
 #   - every step writes under its own `name` (results/<task>/_plots/.../<name>/, ...),
 #     so a new comparison is a new step (or a copy of a block) with another name and
 #     model list; existing figures are never touched;
-#   - line plots take at most 8 rows (the palette): reconstruction draws the tables for
-#     any number of rows and skips its line plots above 8 (listed in its manifest), so
-#     the "all" comparison gives tables and the "focus" one (<= 8 rows) the line plots;
+#   - line plots take any number of rows but get hard to read past ~10 curves, so the
+#     "all" comparisons are mainly for the tables and the "focus" / "vs_unified" ones
+#     (<= 8 rows) for the line plots;
+#   - "vs_unified" steps: the baselines (and BulkFormer, PCA, scVI, Harmony where they
+#     apply) against the combined unified models (align_combo_cdd*), in short tables;
 #   - templates for other figures (UMAPs, alignment plots) are at the end, disabled:
 #     those DO compute (a UMAP), but only from existing embeddings.
 
@@ -56,36 +58,67 @@ environments:
 
 # ---- model lists and labels (edit here) -----------------------------------------------
 definitions:
-  # Every CancerFoundation model: the four baselines, then the alignment stage-1 runs.
+  # Every CancerFoundation model: the four baselines, then every unified alignment run
+  # (warm-started from unified_baseline; leiden_s1_alignment_evaluation.yaml), single
+  # losses first, then the combinations.
   cf_models: &cf_models [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
                          align_ctrl, align_mmd, align_contrastive, align_cdd, align_paired,
-                         align_paired_mse, align_agg_ctrl, align_agg]
+                         align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce, align_dat,
+                         align_combo_cdd, align_combo_contrastive, align_combo_dat,
+                         align_combo_cdd_agg2]
   # The same rows scored with the MVC decoder (from the CLS embedding alone).
   cf_models_mvc: &cf_models_mvc [sc_baseline@mvc, bulk_baseline@mvc, bulk_sc_baseline@mvc,
                                  unified_baseline@mvc, align_ctrl@mvc, align_mmd@mvc,
                                  align_contrastive@mvc, align_cdd@mvc, align_paired@mvc,
-                                 align_paired_mse@mvc, align_agg_ctrl@mvc, align_agg@mvc]
+                                 align_paired_mse@mvc, align_agg_ctrl@mvc, align_agg@mvc,
+                                 align_agg_infonce@mvc, align_dat@mvc, align_combo_cdd@mvc,
+                                 align_combo_contrastive@mvc, align_combo_dat@mvc,
+                                 align_combo_cdd_agg2@mvc]
   # Reconstruction rows: every CF model (gen head) + BulkFormer (its run is named bulkformer).
   recon_all: &recon_all [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
                          align_ctrl, align_mmd, align_contrastive, align_cdd, align_paired,
-                         align_paired_mse, align_agg_ctrl, align_agg, bulkformer]
-  # At most 8 rows, for the line plots: edit to the models worth seeing as curves.
+                         align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce, align_dat,
+                         align_combo_cdd, align_combo_contrastive, align_combo_dat,
+                         align_combo_cdd_agg2, bulkformer]
+  # A few rows, for readable line plots: edit to the models worth seeing as curves.
   recon_focus: &recon_focus [bulk_sc_baseline, unified_baseline, bulkformer, align_ctrl,
                              align_contrastive, align_paired, align_paired_mse, align_agg]
   recon_focus_mvc: &recon_focus_mvc [bulk_sc_baseline@mvc, unified_baseline@mvc, align_ctrl@mvc,
                                      align_contrastive@mvc, align_paired@mvc, align_paired_mse@mvc,
                                      align_agg@mvc]
+  # Baselines against the combined unified models: every baseline (and BulkFormer) next to
+  # the alignment combinations, the candidates for the final unified model.
+  recon_vs_unified: &recon_vs_unified [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
+                                       bulkformer, align_combo_cdd, align_combo_cdd_agg2]
+  recon_vs_unified_mvc: &recon_vs_unified_mvc [sc_baseline@mvc, bulk_baseline@mvc, bulk_sc_baseline@mvc,
+                                               unified_baseline@mvc, align_combo_cdd@mvc,
+                                               align_combo_cdd_agg2@mvc]
   plans: &plans [sc:leiden_s1:test:r25, bulk:leiden_s1:test:r25, pseudobulk:leiden_s1:test:r25]
-  # Integration rows: CF models + the baselines' PCA and BulkFormer embeddings (their names
-  # under embeddings/), in table order.
+  # Integration rows: CF models + the baselines' PCA, BulkFormer, scVI and Harmony
+  # embeddings (their names under embeddings/), in table order. scVI and Harmony are
+  # references: they use the modality label, no CF model does.
   integration_models: &integration_models [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
                                            align_ctrl, align_mmd, align_contrastive, align_cdd,
                                            align_paired, align_paired_mse, align_agg_ctrl, align_agg,
-                                           bulkformer_leiden_s1, pca_leiden_s1]
+                                           align_agg_infonce, align_dat, align_combo_cdd,
+                                           align_combo_contrastive, align_combo_dat,
+                                           align_combo_cdd_agg2,
+                                           bulkformer_leiden_s1, pca_leiden_s1,
+                                           scvi_leiden_s1, harmony_leiden_s1]
+  # The same question in a short table: baselines against the combined unified models.
+  integration_vs_unified: &integration_vs_unified [sc_baseline, bulk_baseline, bulk_sc_baseline,
+                                                   unified_baseline, align_combo_cdd,
+                                                   align_combo_cdd_agg2,
+                                                   bulkformer_leiden_s1, pca_leiden_s1,
+                                                   scvi_leiden_s1, harmony_leiden_s1]
   # GeneICL rows: CF models + the pca and bulkformer probes.
   geneicl_models: &geneicl_models [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
                                    align_ctrl, align_mmd, align_contrastive, align_cdd, align_paired,
-                                   align_paired_mse, align_agg_ctrl, align_agg, pca, bulkformer]
+                                   align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce,
+                                   align_dat, align_combo_cdd, align_combo_contrastive, align_combo_dat,
+                                   align_combo_cdd_agg2, pca, bulkformer]
+  geneicl_vs_unified: &geneicl_vs_unified [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
+                                           align_combo_cdd, align_combo_cdd_agg2, pca, bulkformer]
   row_labels: &row_labels
     sc_baseline: "sc only"
     bulk_baseline: "bulk only"
@@ -98,9 +131,17 @@ definitions:
     align_paired: "align: + paired (InfoNCE)"
     align_paired_mse: "align: + paired (MSE)"
     align_agg_ctrl: "align: agg control"
-    align_agg: "align: + aggregation"
+    align_agg: "align: + aggregation (MSE)"
+    align_agg_infonce: "align: + aggregation (InfoNCE)"
+    align_dat: "align: + DAT"
+    align_combo_cdd: "align: paired + agg + CDD"
+    align_combo_contrastive: "align: paired + agg + contrastive"
+    align_combo_dat: "align: paired + agg + DAT"
+    align_combo_cdd_agg2: "align: paired + agg x2 + CDD"
     bulkformer_leiden_s1: "BulkFormer"
     pca_leiden_s1: "PCA"
+    scvi_leiden_s1: "scVI (reference)"
+    harmony_leiden_s1: "Harmony (reference)"
 
 tasks:
   # ---- 1. reconstruction -> results/reconstruction/_compare|_plots/<plan>/<name>/ ----------
@@ -142,13 +183,36 @@ tasks:
           name: baselines_vs_alignment_focus_mvc
           models: *recon_focus_mvc
           baselines: true
+      # Baselines against the combined unified models: tables and line plots
+      compare_vs_unified:
+        script: compare
+        foreach: {plan: *plans}
+        args: &recon_vs_unified_args
+          name: baselines_vs_unified
+          models: *recon_vs_unified
+          baselines: true
+      compare_vs_unified_mvc:
+        script: compare
+        foreach: {plan: *plans}
+        args: &recon_vs_unified_mvc_args
+          name: baselines_vs_unified_mvc
+          models: *recon_vs_unified_mvc
+          baselines: true
+      plot_vs_unified:
+        script: reconstruction_plot
+        foreach: {plan: *plans}
+        args: *recon_vs_unified_args
+      plot_vs_unified_mvc:
+        script: reconstruction_plot
+        foreach: {plan: *plans}
+        args: *recon_vs_unified_mvc_args
 
   # ---- 2. integration -> results/integration/<name>/ -------------------------------------
   integration:
     steps:
       summary:
         script: integration
-        args:
+        args: &integration_args
           name: baselines_vs_alignment
           models: *integration_models
           # Link metrics reused, never recomputed: each model from the first analysis that
@@ -158,15 +222,22 @@ tasks:
           # runs (each model from the first run listing it). The log warns when shared
           # models (unified_baseline, PCA) score differently in the two runs or the runs
           # kept different rows (e.g. BulkFormer's dropped rows in the baselines' bulk-pb).
-          # sc-bulk exists for the baselines only: the alignment runs show n/a there.
           scib_runs:
             - "sc_pb=leiden_s1_sc_pb,leiden_s1_alignment_sc_pb"
-            - "sc_bulk=leiden_s1_sc_bulk"
+            - "sc_bulk=leiden_s1_sc_bulk,leiden_s1_alignment_sc_bulk"
             - "bulk_pb=leiden_s1_bulk_pb,leiden_s1_alignment_bulk_pb"
             - "all=leiden_s1_all,leiden_s1_alignment_all"
           row_labels: *row_labels
           min_cells: 5          # as in the source analyses (footnote only here)
           title: "Integration: leiden_s1 baselines and alignment runs"
+      # Baselines against the combined unified models only (same sources, shorter table)
+      summary_vs_unified:
+        script: integration
+        args:
+          <<: *integration_args
+          name: baselines_vs_unified
+          models: *integration_vs_unified
+          title: "Integration: leiden_s1 baselines vs the combined unified models"
 
   # ---- 3. GeneICL benchmark -> results/geneicl_benchmark/_compare|_plots/<name>/ -----------
   geneicl:
@@ -187,6 +258,22 @@ tasks:
           models: *geneicl_models
           reference: [scfoundation, en]
           formats: [png, pdf]
+      # Baselines against the combined unified models only
+      geneicl_compare_vs_unified:
+        script: geneicl_compare
+        environment: geneicl
+        args:
+          name: baselines_vs_unified
+          models: *geneicl_vs_unified
+          reference: [scfoundation, en]
+      geneicl_plot_vs_unified:
+        script: geneicl_plot
+        environment: geneicl
+        args:
+          name: baselines_vs_unified
+          models: *geneicl_vs_unified
+          reference: [scfoundation, en]
+          formats: [png, pdf]
       # Transfer SIS across the two evaluations (probe CSVs only), one baseline set per
       # question: does multimodal pretraining help bulk tasks (vs bulk only), do the
       # alignment runs beat bulk only (confounded by their 50k extra steps), does the
@@ -202,8 +289,8 @@ tasks:
             foundation: pca
           models:
             multimodal: bulk_sc_baseline,unified_baseline
-            pipeline: align_ctrl,align_mmd,align_contrastive,align_cdd,align_paired,align_paired_mse,align_agg_ctrl,align_agg
-            foundation: sc_baseline,bulk_baseline,bulk_sc_baseline,unified_baseline,align_ctrl,align_contrastive,align_paired
+            pipeline: align_ctrl,align_mmd,align_contrastive,align_cdd,align_paired,align_paired_mse,align_agg_ctrl,align_agg,align_agg_infonce,align_dat,align_combo_cdd,align_combo_contrastive,align_combo_dat,align_combo_cdd_agg2
+            foundation: sc_baseline,bulk_baseline,bulk_sc_baseline,unified_baseline,align_ctrl,align_contrastive,align_paired,align_combo_cdd,align_combo_cdd_agg2
           null_control: align_ctrl
           row_labels: *row_labels
 

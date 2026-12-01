@@ -248,6 +248,7 @@ tasks:
           models: &scib_cross [unified_baseline, align_ctrl, align_mmd, align_contrastive, align_cdd,
                                align_paired, align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce,
                                align_dat, align_combo_cdd, align_combo_contrastive, align_combo_dat,
+                               align_combo_cdd_agg2, align_combo_cdd_contrastive,
                                pca_leiden_s1, scvi_leiden_s1, harmony_leiden_s1]
           pre_integrated: pca_leiden_s1
           modalities: [bulk, pseudobulk]
@@ -267,6 +268,15 @@ tasks:
           match_labels: true
           batch_key: modality
           shared_labels: true
+      # Single cells vs bulk (side effects of the bulk-side losses on the cells). Same
+      # modality order as the baselines' scib_sc_bulk, so the matched rows are the same.
+      scib_sc_bulk:
+        environment: host
+        script: scib
+        args:
+          <<: *scib_sc
+          name: leiden_s1_alignment_sc_bulk
+          modalities: [sc, bulk]
       scib_all:
         environment: host
         script: scib
@@ -314,7 +324,8 @@ tasks:
           models: *scib_cross
           label_filter: ["tissue_label_source=cellxgene,archs4"]
           min_cells: 15          # pseudobulks are kept with 15 test cells (pairs up to 50)
-          scib_runs: [leiden_s1_alignment_bulk_pb, leiden_s1_alignment_sc_pb, leiden_s1_alignment_all]
+          scib_runs: [leiden_s1_alignment_bulk_pb, leiden_s1_alignment_sc_pb, leiden_s1_alignment_sc_bulk,
+                      leiden_s1_alignment_all]
 
   # ---- 4. reconstruction: the cost on the decoders (r25 plans from the baseline eval) ---
   reconstruction:
@@ -456,4 +467,22 @@ tasks:
           baselines: {alignment: align_ctrl}
           models: *runs
           null_control: align_ctrl
+          row_labels: *row_labels
+      # The unified models against the best non-unified baseline, per task (SIS rule: the
+      # reference of each task is whichever of sc / bulk / sc+bulk scored highest on it;
+      # per_task.csv names it in baseline_used). The baseline probes come from the
+      # baselines evaluation. The alignment runs had 50k training steps more than the
+      # baselines. null_control is explicit: the default is a set's single baseline.
+      geneicl_transfer_vs_baselines:
+        script: geneicl_transfer
+        environment: host
+        drop: [geneicl_repo]
+        args:
+          name: leiden_s1_alignment_vs_baselines
+          baselines: {best_baseline: "sc_baseline,bulk_baseline,bulk_sc_baseline"}
+          models: [unified_baseline, align_ctrl, align_mmd, align_contrastive, align_cdd, align_paired,
+                   align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce,
+                   align_dat, align_combo_cdd, align_combo_contrastive, align_combo_dat,
+                   align_combo_cdd_agg2, align_combo_cdd_contrastive]
+          null_control: align_ctrl     # same noise floor as geneicl_transfer
           row_labels: *row_labels
