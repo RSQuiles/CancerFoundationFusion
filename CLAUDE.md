@@ -1232,8 +1232,19 @@ python -m evaluate.geneicl.plot_benchmark --name main [--models unified_v1 pca] 
     `no gain`.
   - **Outputs** in `results/geneicl_<suite>/_compare/transfer/<name>/`: `per_task.csv`,
     `summary.csv`, `null.csv`, a forest plot `transfer_sis`, a table figure
-    `transfer_sis_table`, and `manifest.json` (plain model names).
-  - **Configs:** the alignment config has `geneicl_probe_cv43` and `geneicl_transfer`;
+    `transfer_sis_table`, and `manifest.json` (plain model names). A set with several
+    baselines also gets `baseline_wins.{csv,png,pdf}` (`baseline_wins`): per baseline, the
+    tasks where it is the reference, on eligible tasks, datasets won (majority of their
+    tasks), mean margin over the runner-up, ties.
+  - **The max of several baselines is biased upward**, so a model equal to them scores
+    below 0. Calibrate by scoring each baseline against the max of the others
+    (leave-one-out: `--baselines loo_a=b,c --models loo_a=a ...`) and read the models'
+    tSIS against that level.
+  - **Configs:** the alignment config has `geneicl_probe_cv43` and `geneicl_transfer`, plus
+    the unified models against the best of sc / bulk / bulk+sc baseline
+    (`geneicl_transfer_vs_baselines`), against each separately
+    (`geneicl_transfer_vs_each_baseline`) and the leave-one-out calibration
+    (`geneicl_transfer_baseline_loo`);
     `compare_models.yaml` has the multimodal / pipeline / foundation sets.
   - `check_geneicl` checks it offline (the transfer part needs no anndata).
 - **Environments:** `embed_suite.sh` (container), `run_probe.sh` (conda env from

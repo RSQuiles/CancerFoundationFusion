@@ -34,9 +34,19 @@ F1 macro and R2):
   exceeds the null), else ``no gain``. When the floor is not a seed pair, the verdict
   says the training-seed variance is not measured.
 
+- **baseline wins** (sets with several baselines): per baseline, the tasks where it is
+  the reference (``n_wins``, ``share``, on eligible tasks, datasets won, mean margin over
+  the runner-up, ties).
+
+The max over several noisy baselines is biased upward, so a model equal to them scores
+below 0. Calibrate it by scoring each baseline against the max of the others
+(``--baselines loo_a=b,c --models loo_a=a ...``): that leave-one-out tSIS is the level to
+read the models' tSIS against.
+
 Writes ``results/geneicl_<suite>/_compare/transfer/<name>/``: ``per_task.csv``,
 ``summary.csv``, ``null.csv``, ``transfer_sis.{png,pdf}`` (forest plot),
-``transfer_sis_table.{png,pdf}`` and ``manifest.json`` (``"models"``: every model read).
+``transfer_sis_table.{png,pdf}``, ``baseline_wins.{csv,png,pdf}`` (sets with several
+baselines only) and ``manifest.json`` (``"models"``: every model read).
 """
 
 from __future__ import annotations
@@ -233,11 +243,42 @@ def metric_frame(table: pd.DataFrame, metric: str) -> tuple[pd.DataFrame, pd.Ser
     return scores, dataset
 
 
+def baseline_wins(scores: pd.DataFrame, dataset: pd.Series, present: list[str], min_base: float) -> pd.DataFrame:
+    """Which baseline of a set is the reference of each task, counted per baseline.
+
+    Over the tasks every baseline scored: ``n_wins`` / ``share`` (all tasks),
+    ``n_wins_eligible`` (tasks whose best baseline reaches ``min_base``), ``n_datasets``
+    (datasets where it wins more than half of the tasks), ``mean_margin`` (its score minus
+    the runner-up's on the tasks it wins) and ``n_ties`` (its wins where the runner-up is
+    equal; ``idxmax`` gave them to the first baseline listed).
+    """
+    sub = scores[present].dropna()
+    if len(present) < 2 or sub.empty:
+        return pd.DataFrame()
+    used = sub.idxmax(axis=1)
+    top = np.sort(sub.to_numpy(), axis=1)
+    best, second = top[:, -1], top[:, -2]
+    margin = pd.Series(best - second, index=sub.index)
+    elig = pd.Series(best >= min_base, index=sub.index)
+    ds = dataset.reindex(sub.index)
+    rows = []
+    for b in present:
+        won = used == b
+        per_ds = won.groupby(ds).mean()
+        rows.append({"baseline": b, "n_tasks": int(len(sub)), "n_wins": int(won.sum()),
+                     "share": float(won.mean()), "n_wins_eligible": int((won & elig).sum()),
+                     "n_eligible": int(elig.sum()), "n_datasets": int((per_ds > 0.5).sum()),
+                     "n_datasets_total": int(ds.nunique()),
+                     "mean_margin": float(margin[won].mean()) if won.any() else np.nan,
+                     "n_ties": int((won & (margin == 0)).sum())})
+    return pd.DataFrame(rows)
+
+
 def compute(table: pd.DataFrame, sets: dict, metrics: list[str], min_base: dict[str, float],
             null_pairs: list[tuple[str, str]], n_boot: int, n_perm: int, seed: int):
-    """``(per_task, summary, null)`` frames."""
+    """``(per_task, summary, null, wins)`` frames."""
     rng = np.random.default_rng(seed)
-    per_task, rows, nulls = [], [], []
+    per_task, rows, nulls, wins = [], [], [], []
     for metric in metrics:
         scores, dataset = metric_frame(table, metric)
         if scores.empty:
@@ -257,6 +298,12 @@ def compute(table: pd.DataFrame, sets: dict, metrics: list[str], min_base: dict[
                 continue
             bt = scores[present].max(axis=1)
             used = scores[present].idxmax(axis=1)
+            w = baseline_wins(scores, dataset, present, mb)
+            if not w.empty:
+                w.insert(0, "task_type", METRIC_TYPE[metric])
+                w.insert(0, "metric", metric)
+                w.insert(0, "set", name)
+                wins.append(w)
             block = []
             for m in models:
                 if m not in scores:
@@ -279,7 +326,8 @@ def compute(table: pd.DataFrame, sets: dict, metrics: list[str], min_base: dict[
                 r["verdict"] = verdict(r, null_abs)
             rows += block
     per_task = pd.concat(per_task, ignore_index=True) if per_task else pd.DataFrame()
-    return per_task, pd.DataFrame(rows), pd.DataFrame(nulls)
+    wins = pd.concat(wins, ignore_index=True) if wins else pd.DataFrame()
+    return per_task, pd.DataFrame(rows), pd.DataFrame(nulls), wins
 
 
 # ---------------------------------------------------------------------------- figures
@@ -337,6 +385,38 @@ def table_figure(summary: pd.DataFrame, labels: dict[str, str], note: str, title
                              highlight_top=highlight_top)
 
 
+def wins_figure(wins: pd.DataFrame, labels: dict[str, str], title: str):
+    """One stacked bar per (set, metric): share of tasks each baseline is the reference of."""
+    from evaluate._plot_style import INK, MUTED, SERIES, pyplot
+
+    plt = pyplot()
+    keys = list(dict.fromkeys(zip(wins["set"], wins["metric"])))
+    bases = list(dict.fromkeys(wins["baseline"]))
+    colors = {b: SERIES[i % len(SERIES)] for i, b in enumerate(bases)}
+    fig, ax = plt.subplots(figsize=(7.5, 0.55 * len(keys) + 1.6))
+    for y, (s, m) in enumerate(keys[::-1]):
+        sub = wins[(wins["set"] == s) & (wins["metric"] == m)]
+        left = 0.0
+        for _, r in sub.iterrows():
+            ax.barh(y, r["share"], left=left, color=colors[r["baseline"]], edgecolor="white", height=0.6)
+            if r["share"] >= 0.06:
+                ax.text(left + r["share"] / 2, y, str(r["n_wins"]), ha="center", va="center",
+                        fontsize=8, color="white")
+            left += r["share"]
+    ax.set_yticks(range(len(keys)))
+    ax.set_yticklabels([f"{s}: {m}" for s, m in keys[::-1]], fontsize=8)
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("share of tasks where the baseline scores highest", fontsize=8)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=colors[b]) for b in bases]
+    ax.legend(handles, [labels.get(b, b) for b in bases], fontsize=8, frameon=False,
+              loc="upper left", bbox_to_anchor=(1.01, 1.0))
+    ax.set_title(title, fontsize=10, color=INK, loc="left")
+    fig.text(0.01, 0.005, "Numbers: tasks won (ties go to the first baseline listed; see n_ties in "
+             "baseline_wins.csv).", fontsize=7, color=MUTED, ha="left", va="bottom")
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    return fig
+
+
 # ---------------------------------------------------------------------------- main
 
 def main(argv: list[str] | None = None) -> Path:
@@ -369,8 +449,8 @@ def main(argv: list[str] | None = None) -> Path:
     table, _ = per_task_table(runs)
     if table.empty:
         sys.exit("Error: no task scored by every model")
-    per_task, summary, nulls = compute(table, sets, args.metrics, min_base, null_pairs,
-                                       args.n_boot, args.n_perm, args.seed)
+    per_task, summary, nulls, wins = compute(table, sets, args.metrics, min_base, null_pairs,
+                                             args.n_boot, args.n_perm, args.seed)
     if summary.empty:
         sys.exit("Error: nothing to compare")
     summary["noise_floor"] = note
@@ -382,6 +462,14 @@ def main(argv: list[str] | None = None) -> Path:
     nulls.to_csv(out_dir / "null.csv", index=False)
     show = ["set", "metric", "model", "suite_tsis", "ci_lo", "ci_hi", "win_rate", "q", "verdict"]
     print(summary[show].round(3).to_string(index=False))
+    wins_file = out_dir / "baseline_wins.csv"
+    if not wins.empty:
+        wins.to_csv(wins_file, index=False)
+        print("\nBaseline wins (the reference of each task):")
+        print(wins[["set", "metric", "baseline", "n_wins", "share", "n_wins_eligible", "n_datasets",
+                    "mean_margin", "n_ties"]].round(3).to_string(index=False))
+    elif wins_file.exists():
+        wins_file.unlink()
 
     from evaluate._plot_style import save
 
@@ -389,6 +477,9 @@ def main(argv: list[str] | None = None) -> Path:
     figures = save(forest(summary, labels, note, title), out_dir / "transfer_sis", args.formats, args.dpi)
     figures += save(table_figure(summary, labels, note, title, args.highlight_top),
                     out_dir / "transfer_sis_table", args.formats, args.dpi)
+    if not wins.empty:
+        figures += save(wins_figure(wins, labels, f"Best baseline per task on GeneICL {args.suite}"),
+                        out_dir / "baseline_wins", args.formats, args.dpi)
     models = list(dict.fromkeys(split_row(r)[0] for r in rows))
     (out_dir / "manifest.json").write_text(json.dumps({
         "analysis": "geneicl_transfer", "suite": args.suite, "models": models, "row_labels": labels,
@@ -396,6 +487,7 @@ def main(argv: list[str] | None = None) -> Path:
         "metrics": args.metrics, "min_baseline": min_base, "n_boot": args.n_boot, "n_perm": args.n_perm,
         "seed": args.seed, "null_pairs": [list(p) for p in null_pairs], "noise_floor": null_kind,
         "figures": figures, "highlight_top": args.highlight_top,
+        "baseline_wins": wins_file.name if not wins.empty else None,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     print(f"wrote {out_dir}")

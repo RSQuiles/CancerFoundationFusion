@@ -480,9 +480,38 @@ tasks:
         args:
           name: leiden_s1_alignment_vs_baselines
           baselines: {best_baseline: "sc_baseline,bulk_baseline,bulk_sc_baseline"}
-          models: [unified_baseline, align_ctrl, align_mmd, align_contrastive, align_cdd, align_paired,
-                   align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce,
-                   align_dat, align_combo_cdd, align_combo_contrastive, align_combo_dat,
-                   align_combo_cdd_agg2, align_combo_cdd_contrastive]
+          models: &unified_vs_base
+            [unified_baseline, align_ctrl, align_mmd, align_contrastive, align_cdd, align_paired,
+             align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce,
+             align_dat, align_combo_cdd, align_combo_contrastive, align_combo_dat,
+             align_combo_cdd_agg2, align_combo_cdd_contrastive]
           null_control: align_ctrl     # same noise floor as geneicl_transfer
+          row_labels: *row_labels
+      # Calibration of the max-of-3 reference above: each baseline against the max of the
+      # other two (leave-one-out). The max of noisy baselines is biased upward, so these
+      # tSIS (of the baselines that do not dominate) are the level to read the unified
+      # models' tSIS against, instead of 0. baseline_wins.csv counts each pair's winners.
+      geneicl_transfer_baseline_loo:
+        script: geneicl_transfer
+        environment: host
+        drop: [geneicl_repo]
+        args:
+          name: leiden_s1_baselines_loo
+          baselines: {loo_sc: "bulk_baseline,bulk_sc_baseline",
+                      loo_bulk: "sc_baseline,bulk_sc_baseline",
+                      loo_bulk_sc: "sc_baseline,bulk_baseline"}
+          models: {loo_sc: sc_baseline, loo_bulk: bulk_baseline, loo_bulk_sc: bulk_sc_baseline}
+          null_control: align_ctrl
+          row_labels: *row_labels
+      # The unified models against each baseline separately (one forest row each);
+      # vs_bulk asks whether multimodal training costs bulk performance.
+      geneicl_transfer_vs_each_baseline:
+        script: geneicl_transfer
+        environment: host
+        drop: [geneicl_repo]
+        args:
+          name: leiden_s1_alignment_vs_each_baseline
+          baselines: {vs_sc: sc_baseline, vs_bulk: bulk_baseline, vs_bulk_sc: bulk_sc_baseline}
+          models: *unified_vs_base
+          null_control: align_ctrl
           row_labels: *row_labels

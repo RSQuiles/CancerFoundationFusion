@@ -412,6 +412,21 @@ def check_transfer(tmp: Path) -> None:
     row = per_task[(per_task.task_id == "D1::c0") & (per_task.metric == "f1_macro")].iloc[0]
     check("per task the best baseline of the set is the reference",
           row["baseline_used"] == "other" and np.isclose(row["baseline_score"], 0.9))
+    wins = pd.read_csv(out / "baseline_wins.csv")
+    n_task = per_task[per_task.metric == "f1_macro"].task_id.nunique()
+    wf = wins[wins.metric == "f1_macro"].set_index("baseline")
+    check("baseline wins: counts sum to the tasks per metric",
+          all(g["n_wins"].sum() == g["n_tasks"].iloc[0] for _, g in wins.groupby("metric"))
+          and wf["n_tasks"].iloc[0] == n_task)
+    check("baseline wins: 'other' wins its boosted task",
+          wf.loc["other", "n_wins"] >= 1 and (out / "baseline_wins.png").exists())
+    out = transfer.main(["--root", str(root), "--baselines", "loo_ctrl=other", "loo_other=ctrl",
+                         "--models", "loo_ctrl=ctrl", "loo_other=other", "--null-pairs", "ctrl_s1=ctrl",
+                         "--n-boot", "200", "--n-perm", "200", "--formats", "png", "--name", "t4"])
+    loo = pd.read_csv(out / "summary.csv")
+    check("leave-one-out sets: one baseline per set as the model",
+          set(zip(loo["set"], loo["model"])) == {("loo_ctrl", "ctrl"), ("loo_other", "other")}
+          and not (out / "baseline_wins.csv").exists())
     check("unknown metric refused", raises(lambda: transfer.main(base + ["--metrics", "nope"]), SystemExit))
 
 
