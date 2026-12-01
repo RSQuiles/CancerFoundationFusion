@@ -1235,7 +1235,10 @@ python -m evaluate.geneicl.plot_benchmark --name main [--models unified_v1 pca] 
     `transfer_sis_table`, and `manifest.json` (plain model names). A set with several
     baselines also gets `baseline_wins.{csv,png,pdf}` (`baseline_wins`): per baseline, the
     tasks where it is the reference, on eligible tasks, datasets won (majority of their
-    tasks), mean margin over the runner-up, ties.
+    tasks), mean margin over the runner-up, ties. It also gets `pairwise.csv` and
+    `pairwise_<set>_<metric>.{png,pdf}` (`pairwise`, `pairwise_figure`): the tSIS of every
+    baseline and model against every other one alone, with CIs, as a heatmap (row over
+    column; bold when the CI excludes 0), so no reference is chosen.
   - **The max of several baselines is biased upward**, so a model equal to them scores
     below 0. Calibrate by scoring each baseline against the max of the others
     (leave-one-out: `--baselines loo_a=b,c --models loo_a=a ...`) and read the models'

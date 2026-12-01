@@ -36,7 +36,10 @@ F1 macro and R2):
 
 - **baseline wins** (sets with several baselines): per baseline, the tasks where it is
   the reference (``n_wins``, ``share``, on eligible tasks, datasets won, mean margin over
-  the runner-up, ties).
+  the runner-up, ties);
+- **pairwise matrix** (sets with several baselines): the tSIS of every baseline and model
+  against every other one alone, with its CI, as a heatmap per metric, so no reference is
+  chosen (``pairwise.csv``, ``pairwise_<set>_<metric>.{png,pdf}``).
 
 The max over several noisy baselines is biased upward, so a model equal to them scores
 below 0. Calibrate it by scoring each baseline against the max of the others
@@ -330,7 +333,87 @@ def compute(table: pd.DataFrame, sets: dict, metrics: list[str], min_base: dict[
     return per_task, pd.DataFrame(rows), pd.DataFrame(nulls), wins
 
 
+def pairwise(table: pd.DataFrame, sets: dict, metrics: list[str], min_base: dict[str, float],
+             n_boot: int, n_perm: int, seed: int) -> pd.DataFrame:
+    """tSIS of every row against every other row of each set with several baselines.
+
+    Rows are the set's baselines, then its models. ``model`` is scored against ``reference``
+    alone (``score_pair``: suite tSIS, dataset-bootstrap CI, sign-flip p), so no reference is
+    chosen. Its own generator (``seed + 1``) leaves the main results' numbers unchanged.
+    """
+    rng = np.random.default_rng(seed + 1)
+    out = []
+    for metric in metrics:
+        scores, dataset = metric_frame(table, metric)
+        if scores.empty:
+            continue
+        mb = float(min_base.get(metric, -np.inf))
+        for name, (models, baselines) in sets.items():
+            present = [b for b in baselines if b in scores]
+            if len(present) < 2:
+                continue
+            rows = list(dict.fromkeys([*present, *(m for m in models if m in scores)]))
+            for m in rows:
+                for ref in rows:
+                    if m == ref:
+                        continue
+                    st = score_pair(scores[m], scores[ref], dataset, mb, n_boot, n_perm, rng)
+                    out.append({"set": name, "metric": metric, "task_type": METRIC_TYPE[metric],
+                                "model": m, "reference": ref, **st})
+    return pd.DataFrame(out)
+
+
 # ---------------------------------------------------------------------------- figures
+
+def pairwise_figure(pw: pd.DataFrame, labels: dict[str, str], title: str):
+    """Heatmap: cell (row, column) = tSIS of the row model with the column model as reference."""
+    from matplotlib.colors import LinearSegmentedColormap
+
+    from evaluate._plot_style import INK, MISSING, MUTED, SERIES, pyplot
+
+    plt = pyplot()
+    rows = list(dict.fromkeys([*pw["model"], *pw["reference"]]))
+    n = len(rows)
+    val = pw.pivot_table(index="model", columns="reference", values="suite_tsis", aggfunc="first")
+    val = val.reindex(index=rows, columns=rows)
+    lo = pw.set_index(["model", "reference"])["ci_lo"]
+    hi = pw.set_index(["model", "reference"])["ci_hi"]
+    arr = val.to_numpy(dtype=float)
+    finite = np.abs(arr[np.isfinite(arr)])
+    lim = float(np.quantile(finite, 0.95)) if finite.size else 1.0
+    lim = lim if lim > 0 else 1.0
+    cmap = LinearSegmentedColormap.from_list("tsis", [SERIES[7], "#ffffff", SERIES[0]])
+    cmap.set_bad(MISSING)
+    side = max(5.0, 0.62 * n + 2.5)
+    fig, ax = plt.subplots(figsize=(side + 1.2, side))
+    im = ax.imshow(np.ma.masked_invalid(arr), cmap=cmap, vmin=-lim, vmax=lim, aspect="equal")
+    fs = 7 if n <= 12 else 5.5
+    for i, m in enumerate(rows):
+        for j, ref in enumerate(rows):
+            v = arr[i, j]
+            if i == j or not np.isfinite(v):
+                continue
+            a, b = lo.get((m, ref), np.nan), hi.get((m, ref), np.nan)
+            sig = bool(np.isfinite(a) and np.isfinite(b) and (a > 0 or b < 0))
+            ax.text(j, i, f"{v:+.3f}\n[{a:+.2f}, {b:+.2f}]", ha="center", va="center", fontsize=fs,
+                    color="white" if abs(v) > 0.6 * lim else INK, fontweight="bold" if sig else "normal")
+    names = [labels.get(r, r) for r in rows]
+    ax.set_xticks(range(n))
+    ax.set_xticklabels(names, rotation=60, ha="right", fontsize=8)
+    ax.set_yticks(range(n))
+    ax.set_yticklabels(names, fontsize=8)
+    ax.set_xlabel("reference (column)", fontsize=8)
+    ax.set_ylabel("model (row)", fontsize=8)
+    cb = fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02)
+    cb.set_label("transfer SIS of the row over the column", fontsize=8)
+    cb.ax.tick_params(labelsize=7)
+    ax.set_title(title, fontsize=10, color=INK, loc="left")
+    fig.text(0.01, 0.005, "Cell: suite tSIS of the row model with the column model as reference; "
+             "[95% cluster-bootstrap CI over datasets]. Bold: CI excludes 0. Colors clipped at the "
+             "95th percentile of |tSIS|.", fontsize=7, color=MUTED, ha="left", va="bottom")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    return fig
+
 
 def forest(summary: pd.DataFrame, labels: dict[str, str], note: str, title: str):
     from evaluate._plot_style import HAIRLINE, INK, INK_2, MUTED, SEQ_RAMP, SERIES, pyplot
@@ -470,6 +553,12 @@ def main(argv: list[str] | None = None) -> Path:
                     "mean_margin", "n_ties"]].round(3).to_string(index=False))
     elif wins_file.exists():
         wins_file.unlink()
+    pw = pairwise(table, sets, args.metrics, min_base, args.n_boot, args.n_perm, args.seed)
+    pw_file = out_dir / "pairwise.csv"
+    if not pw.empty:
+        pw.to_csv(pw_file, index=False)
+    elif pw_file.exists():
+        pw_file.unlink()
 
     from evaluate._plot_style import save
 
@@ -480,6 +569,10 @@ def main(argv: list[str] | None = None) -> Path:
     if not wins.empty:
         figures += save(wins_figure(wins, labels, f"Best baseline per task on GeneICL {args.suite}"),
                         out_dir / "baseline_wins", args.formats, args.dpi)
+    if not pw.empty:
+        for (s, m), sub in pw.groupby(["set", "metric"], sort=False):
+            figures += save(pairwise_figure(sub, labels, f"Pairwise transfer SIS, {s}: {m}"),
+                            out_dir / f"pairwise_{s}_{m}", args.formats, args.dpi)
     models = list(dict.fromkeys(split_row(r)[0] for r in rows))
     (out_dir / "manifest.json").write_text(json.dumps({
         "analysis": "geneicl_transfer", "suite": args.suite, "models": models, "row_labels": labels,
@@ -488,6 +581,7 @@ def main(argv: list[str] | None = None) -> Path:
         "seed": args.seed, "null_pairs": [list(p) for p in null_pairs], "noise_floor": null_kind,
         "figures": figures, "highlight_top": args.highlight_top,
         "baseline_wins": wins_file.name if not wins.empty else None,
+        "pairwise": pw_file.name if not pw.empty else None,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     print(f"wrote {out_dir}")

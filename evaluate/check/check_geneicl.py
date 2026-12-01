@@ -393,6 +393,7 @@ def check_transfer(tmp: Path) -> None:
     _fake_probe(layout, "ctrl_s1", {t: v * 1.03 for t, v in f1.items()}, noise)
     _fake_probe(layout, "slight", {t: v * 1.02 for t, v in f1.items()}, noise)
     out = transfer.main(base + ["--models", "same", "better", "worse", "slight", "--name", "t2"])
+    out_single = out
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     summary = pd.read_csv(out / "summary.csv").set_index(["model", "metric"])
     check("a seed replicate (<control>_s1) is preferred when present",
@@ -420,13 +421,23 @@ def check_transfer(tmp: Path) -> None:
           and wf["n_tasks"].iloc[0] == n_task)
     check("baseline wins: 'other' wins its boosted task",
           wf.loc["other", "n_wins"] >= 1 and (out / "baseline_wins.png").exists())
+    pw = pd.read_csv(out / "pairwise.csv")
+    pairs = {(r.metric, r.model, r.reference) for r in pw.itertuples()}
+    rows3 = ["ctrl", "other", "better"]
+    check("pairwise: every ordered pair of baselines and models, no self pairs",
+          pairs == {(mt, a, b) for mt in pw.metric.unique() for a in rows3 for b in rows3 if a != b}
+          and (out / "pairwise_both_f1_macro.png").exists())
+    single = pd.read_csv(out_single / "summary.csv").set_index(["model", "metric"])
+    cell = pw[(pw.model == "better") & (pw.reference == "ctrl") & (pw.metric == "f1_macro")].iloc[0]
+    check("pairwise: a cell equals the single-baseline suite tSIS",
+          np.isclose(cell["suite_tsis"], single.loc[("better", "f1_macro"), "suite_tsis"]))
     out = transfer.main(["--root", str(root), "--baselines", "loo_ctrl=other", "loo_other=ctrl",
                          "--models", "loo_ctrl=ctrl", "loo_other=other", "--null-pairs", "ctrl_s1=ctrl",
                          "--n-boot", "200", "--n-perm", "200", "--formats", "png", "--name", "t4"])
     loo = pd.read_csv(out / "summary.csv")
     check("leave-one-out sets: one baseline per set as the model",
           set(zip(loo["set"], loo["model"])) == {("loo_ctrl", "ctrl"), ("loo_other", "other")}
-          and not (out / "baseline_wins.csv").exists())
+          and not (out / "baseline_wins.csv").exists() and not (out / "pairwise.csv").exists())
     check("unknown metric refused", raises(lambda: transfer.main(base + ["--metrics", "nope"]), SystemExit))
 
 
