@@ -45,7 +45,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import parse_with_config  # noqa: E402
+from evaluate._cli import add_row_labels_arg, display_name, parse_with_config, row_labels_or_exit  # noqa: E402
 from evaluate._plot_style import (  # noqa: E402
     DEFAULT_HIGHLIGHT_TOP, HAIRLINE, INK, INK_2, MISSING, MUTED, SEQ_RAMP, SURFACE, Col,
     draw_metric_table, highlight_note, is_best, pyplot, save, series_colors,
@@ -120,6 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list", action="store_true", help="Print the available models and plots, then exit")
     from evaluate._recompute import add_recompute_arg
 
+    add_row_labels_arg(parser)
     add_recompute_arg(parser, comparison=True)
     return parser
 
@@ -164,8 +165,9 @@ def select_plots(requested: list[str]) -> list[str]:
 
 # ---- drawing ----------------------------------------------------------------
 
-def _label(row: str) -> str:
-    return row[len(C.REFERENCE_PREFIX):] + " (GeneICL)" if row.startswith(C.REFERENCE_PREFIX) else row
+def _label(row: str, labels: dict[str, str] | None = None) -> str:
+    """Drawn name of a row (``--row-labels``; ``ref:<tag>`` -> ``<tag> (GeneICL)``)."""
+    return display_name(row, labels)
 
 
 def heatmap_matrix(table: pd.DataFrame, metric: str, rows: list[str]) -> pd.DataFrame:
@@ -180,7 +182,7 @@ def heatmap_matrix(table: pd.DataFrame, metric: str, rows: list[str]) -> pd.Data
     return mat
 
 
-def plot_heatmap(mat: pd.DataFrame, metric: str, suite: str):
+def plot_heatmap(mat: pd.DataFrame, metric: str, suite: str, labels: dict[str, str] | None = None):
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.patches import Rectangle
 
@@ -199,7 +201,7 @@ def plot_heatmap(mat: pd.DataFrame, metric: str, suite: str):
     def norm_value(v: float) -> float:
         return float((np.clip(v, vmin, vmax) - vmin) / (vmax - vmin))
 
-    col_chars = max(len(_label(c)) for c in mat.columns)
+    col_chars = max(len(_label(c, labels)) for c in mat.columns)
     width = 0.75 * n_cols + 1.6
     height = 0.26 * (n_tasks + 1.6) + 0.012 * col_chars * 9 + 0.9
     fig, ax = plt.subplots(figsize=(width, height))
@@ -224,7 +226,7 @@ def plot_heatmap(mat: pd.DataFrame, metric: str, suite: str):
 
     ax.set_xlim(0, n_cols)
     ax.set_ylim(rows_y[-1] + 1, 0)
-    ax.set_xticks(np.arange(n_cols) + 0.5, [_label(c) for c in mat.columns], rotation=35, ha="left",
+    ax.set_xticks(np.arange(n_cols) + 0.5, [_label(c, labels) for c in mat.columns], rotation=35, ha="left",
                   rotation_mode="anchor")
     ax.set_yticks(np.array(rows_y) + 0.5, [*mat.index, f"Mean ({n_tasks} tasks)"])
     ax.get_yticklabels()[-1].set_fontweight("bold")
@@ -246,13 +248,14 @@ def plot_heatmap(mat: pd.DataFrame, metric: str, suite: str):
     return fig
 
 
-def plot_summary_table(summary: pd.DataFrame, suite: str, highlight_top: int = DEFAULT_HIGHLIGHT_TOP):
+def plot_summary_table(summary: pd.DataFrame, suite: str, highlight_top: int = DEFAULT_HIGHLIGHT_TOP,
+                       labels: dict[str, str] | None = None):
     present = [tt for tt in C.TASK_TYPES
                if f"n_{tt}_tasks" in summary.columns and (summary[f"n_{tt}_tasks"] > 0).any()]
     cols = [Col(c.key, c.header, c.group.capitalize(), c.best, c.fmt) for c in SUMMARY_COLUMNS
             if c.group in present]
     return draw_metric_table(
-        summary, [_label(r) for r in summary["row"]], cols,
+        summary, [_label(r, labels) for r in summary["row"]], cols,
         f"GeneICL {suite}: mean over the tasks every row scored",
         f"{highlight_note(highlight_top)} Rank: mean per-task rank, 1 = best.",
         highlight_top=highlight_top)
@@ -297,7 +300,8 @@ def fold_summary(runs: dict[str, dict], table: pd.DataFrame, rows: list[str],
     return pd.DataFrame(out, columns=columns)
 
 
-def plot_cv_barplot(folds: pd.DataFrame, rows: list[str], suite: str, max_width: float = 18.0):
+def plot_cv_barplot(folds: pd.DataFrame, rows: list[str], suite: str, max_width: float = 18.0,
+                    labels: dict[str, str] | None = None):
     """One panel per metric, in the order of ``folds``, bars = ``rows`` in the given order,
     error bars = SD over folds. Panels wrap to stay within about ``max_width`` inches."""
     from matplotlib.patches import Patch
@@ -354,7 +358,7 @@ def plot_cv_barplot(folds: pd.DataFrame, rows: list[str], suite: str, max_width:
     n_leg = max(1, min(len(rows), int(panel_w * n_cols // 2.6)))
     leg_lines = -(-len(rows) // n_leg)
     bottom = 0.02 + 0.22 * leg_lines / fig.get_figheight()
-    fig.legend(handles=[Patch(facecolor=colors[r], label=_label(r)) for r in rows], loc="lower center",
+    fig.legend(handles=[Patch(facecolor=colors[r], label=_label(r, labels)) for r in rows], loc="lower center",
                ncol=n_leg, fontsize=7.5, frameon=False, bbox_to_anchor=(0.5, 0.0))
     n_folds = sorted(set(folds["n_folds"].astype(int)))
     folds_txt = str(n_folds[0]) if len(n_folds) == 1 else f"{n_folds[0]}-{n_folds[-1]}"
@@ -396,6 +400,7 @@ def main(argv: list[str] | None = None) -> Path | None:
                                    args.geneicl_repo, args.geneicl_results)
     table, dropped = C.per_task_table(runs)
     rows = list(runs)
+    labels = row_labels_or_exit(args, rows)
     summary = C.summarize(table, rows)
 
     if (out_dir / ASSESSMENT_MANIFEST).exists():
@@ -415,14 +420,14 @@ def main(argv: list[str] | None = None) -> Path | None:
             if table.empty:
                 skipped[plot] = "no shared tasks"
                 continue
-            fig = plot_summary_table(summary, args.suite, args.highlight_top)
+            fig = plot_summary_table(summary, args.suite, args.highlight_top, labels)
         elif plot == CV_BARPLOT:
             plotted = [r for r in rows if folds is not None and (folds["row"] == r).any()]
             if not plotted:
                 skipped[plot] = "no per-fold scores on the shared tasks"
                 print(f"  [skip] {plot}: no per-fold scores on the shared tasks")
                 continue
-            fig = plot_cv_barplot(folds, plotted, args.suite)
+            fig = plot_cv_barplot(folds, plotted, args.suite, labels=labels)
         else:
             metric = plot[len("heatmap_"):]
             mat = heatmap_matrix(table, metric, rows)
@@ -430,14 +435,14 @@ def main(argv: list[str] | None = None) -> Path | None:
                 skipped[plot] = f"no {metric} values"
                 print(f"  [skip] {plot}: no {metric} values on the shared tasks")
                 continue
-            fig = plot_heatmap(mat, metric, args.suite)
+            fig = plot_heatmap(mat, metric, args.suite, labels)
         written[plot] = save(fig, out_dir / plot, args.formats, args.dpi)
 
     (out_dir / ASSESSMENT_MANIFEST).write_text(json.dumps({
         "analysis": "geneicl_plot", "suite": args.suite, "name": args.name,
         "models": models, "references": references,
         "plots": written, "skipped": skipped, "n_tasks_dropped": dropped,
-        "highlight_top": args.highlight_top,
+        "highlight_top": args.highlight_top, "row_labels": labels,
         **({"cv_metrics": list(dict.fromkeys(folds["metric"]))} if CV_BARPLOT in written else {}),
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")

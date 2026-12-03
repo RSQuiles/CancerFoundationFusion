@@ -96,11 +96,10 @@ def merge_results(stored: pd.DataFrame | None, new: pd.DataFrame | None, rows: l
 
 def relabel(df: pd.DataFrame, labels: dict[str, str]) -> pd.DataFrame:
     """Rename the model rows by ``labels`` (model -> display name); others keep their name."""
+    from evaluate._cli import display_name
+
     rows = [r for r in df.index if r != METRIC_TYPE]
-    unknown = sorted(set(labels) - set(rows))
-    if unknown:
-        print(f"  [warn] --row-labels for {unknown} match no row (rows: {rows})")
-    names = [labels.get(r, r) for r in rows]
+    names = [display_name(r, labels) for r in rows]
     duplicated = sorted({n for n in names if names.count(n) > 1})
     if duplicated:
         raise ValueError(f"Row labels must be unique; {duplicated} would name several rows")

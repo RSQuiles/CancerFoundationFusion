@@ -767,6 +767,27 @@ then their steps). The per-script configs and `.sh` wrappers stay for standalone
   can be a step.
 - **`definitions:`** (top level) is never read: it holds YAML anchors (model lists,
   labels) that the tasks reference with aliases.
+- **Model labels** (`--row-labels`, config `row_labels:`; `evaluate/_cli.py`
+  `add_row_labels_arg`, `load_row_labels`, `display_name`, `row_labels_or_exit`): readable
+  model names in the titles, legends, tick labels and table rows of every figure script
+  (`plot_umap`, `plot_pca`, `plot_alignment`, `reconstruction_plot`, `scib`,
+  `integration`, `geneicl_plot`, `geneicl_transfer`).
+  - **Values:** `MODEL=LABEL ...`, a YAML mapping, or a YAML file holding one (a relative
+    path resolves from the project root). The shared file is
+    `evaluate/configs/model_labels.yaml`; the leiden_s1 and `compare_models` configs point
+    `definitions.row_labels` at it, so a name is edited once for every figure.
+  - **Rows:** a row without a label keeps its name; `model@mvc` is drawn `<label> (MVC)`
+    (another `@tag` as `<label> (tag)`) unless it has its own key; GeneICL `ref:<tag>` is
+    `<label or tag> (GeneICL)`. One label may name several models (`pca`,
+    `pca_leiden_s1`), but rows drawn in one figure must differ, else the script stops.
+  - **Titles:** `plot_umap` / `plot_pca` / `plot_alignment` have a `{label}` field, and
+    their default titles use the label.
+  - **Data stays by name:** CSVs and parquets keep model names; manifests record the map
+    as `row_labels`. Only figure steps take the key (compare and scoring scripts refuse
+    it), so it goes in their `args` or a task `shared` of figure steps, never top-level
+    `shared`. A step whose `args` is an alias shared with a compare step adds it with a
+    merge: `args: {<<: *cmp_main, row_labels: *row_labels}`.
+  - `python -m evaluate.check.check_labels` self-checks it offline (pyyaml only).
 - **Cross-evaluation figures** (`evaluate/configs/compare_models.yaml`): comparisons over
   the models of several evaluations, built from results already on disk.
   - Reconstruction: `compare` / `reconstruction_plot` with an "all" set (tables) and a
@@ -832,12 +853,16 @@ plus obs. `plot_alignment` fits ONE UMAP over all modalities and refuses files w
     modalities (`cell_mean` for the stars) and a UMAP **refitted on them alone**. A crop
     would not help where the full layout collapses bulk and pseudobulk into one island;
     the refit resolves it, but its coordinates are its own (the title says so).
-    `--zoom-title` sets its title (the `--title` fields for the zoomed rows, plus `{zoom}`
-    and `{title}`).
-  - `--row-labels MODEL=LABEL` fills the `{label}` title field; `--tag NAME` appends
+    `--zoom-mode refit|exact` (both = one figure each): `refit` (default) is that UMAP;
+    `exact` keeps the full figure's coordinates with the axes fitted to those rows (a
+    true zoom, `<stem>_zoom_exact`), comparable with the full figure but unable to spread
+    points the full layout packed together.
+    `--zoom-title` sets the titles: one template, or `MODE=TITLE` per mode (a mapping in
+    YAML); fields of `--title` for the zoomed rows plus `{zoom}`, `{zoom_mode}`, `{title}`.
+  - `--row-labels` (see "Model labels") fills the `{label}` title field; `--tag NAME` appends
     `_<NAME>` to the file names so a figure with other settings does not replace an
     evaluation's own. `compare_models.yaml` task `paired_umaps` uses both (bulk only, sc
-    only, + aggregation InfoNCE, + CDD; files `alignment_test_paired_compare[_zoom]`).
+    only, + aggregation InfoNCE, + CDD; files `alignment_test_paired_compare[_zoom|_zoom_exact]`, both zoom modes).
 - **Pseudobulks with their cells** (`plot_alignment --pb-cells`): sample identity at the
   pseudobulk level, the figure counterpart of the integration `pb_cells` edge.
   - **Contents:** `--pb-tissues` tissues (6), each with `--pb-per-tissue` pseudobulks (4)
@@ -1092,8 +1117,8 @@ python -m evaluate.integration.scib_benchmark --name tissue_s0_test --plot-only 
 - **Results table figure** (`scib_plot.py`): the classical scIB table (scib_metrics'
   `plot_results_table`, redrawn from the CSVs), rows sorted by Total, as
   `scib_results.{png,pdf,svg}` (raw) and `scib_results_minmax.*` (min-max scaled);
-  `--plot-formats` picks the formats. `--row-labels MODEL=LABEL` (or a YAML mapping) names
-  the rows; the CSVs keep the model names, and labels must be unique. A failed figure only
+  `--plot-formats` picks the formats. `--row-labels` (see "Model labels") names the rows;
+  the CSVs keep the model names, and labels must be unique. A failed figure only
   warns, since the CSVs are the result.
 
 ### Integration: cross-level links (`evaluate/integration/integration.py`)
@@ -1278,7 +1303,7 @@ python -m evaluate.geneicl.plot_benchmark --name main [--models unified_v1 pca] 
   (`example_geneicl_config.yaml`).
 
 Offline self-checks: `python -m experiments.check.check_layout`, `check_sampling` and
-`check_rename`, `check_resume`, `check_warm_start`, `check_migrate_results` (no torch or anndata), plus `python -m evaluate.check.check_run_evaluation` (no anndata) and `check_representation`,
+`check_rename`, `check_resume`, `check_warm_start`, `check_migrate_results` (no torch or anndata), plus `python -m evaluate.check.check_run_evaluation` and `check_labels` (no anndata) and `check_representation`,
 `check_reconstruction`, `check_integration` and `check_geneicl` (need anndata/scanpy; the
 Benchmarker itself is skipped without scib_metrics; `check_geneicl` runs against a fake
 GeneICL checkout with a stub `benchmark.py`).

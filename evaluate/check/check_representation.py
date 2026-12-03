@@ -108,6 +108,19 @@ def check_variant() -> None:
                        "--variant", "own_panel"])
         check("plot_pca --variant writes under the variant",
               any(layout.representation_dir(MODEL, "own_panel").glob("pca_bulk_test*.png")))
+        titles: list[str] = []
+        real_plot_one = plot_umap.plot_one
+        plot_umap.plot_one = lambda adata, stem, title, *a, **k: titles.append(title)
+        try:
+            plot_umap.main(["--root", tmp, "--models", MODEL, "--modality", "bulk", "--subsample", "0",
+                            "--variant", "own_panel", "--row-labels", f"{MODEL}=Toy model"])
+            plot_umap.main(["--root", tmp, "--models", MODEL, "--modality", "bulk", "--subsample", "0",
+                            "--variant", "own_panel", "--row-labels", f"{MODEL}=Toy model",
+                            "--title", "{label} ({model})"])
+        finally:
+            plot_umap.plot_one = real_plot_one
+        check("--row-labels: default title and the {label} field use the label",
+              titles == ["Toy model: bulk test", f"Toy model ({MODEL})"])
         plot_alignment.main(["--root", tmp, "--models", MODEL, "--variant", "own_panel",
                              "--per-modality", "sc=100"])
         check("plot_alignment --variant writes under the variant",
@@ -155,6 +168,23 @@ def check_alignment() -> None:
               (out / "alignment_test_paired_cmp.png").exists()
               and (out / "alignment_test_paired_cmp_zoom.png").exists()
               and (out / "alignment_test_paired_zoom.png").exists())
+        plot_alignment.main(["--root", tmp, "--models", MODEL, "--paired-only", "--zoom", "bulk", "pseudobulk",
+                             "--zoom-mode", "exact", "refit", "--tag", "modes",
+                             "--zoom-title", "exact=E {zoom_mode}", "refit=R {zoom_mode}"])
+        full = pd.read_parquet(out / "alignment_test_paired_modes.parquet")
+        exact = pd.read_parquet(out / "alignment_test_paired_modes_zoom_exact.parquet")
+        xy = ["umap_1", "umap_2"]
+        check("--zoom-mode exact: the full figure's coordinates of the bulk and pseudobulk rows",
+              set(exact["modality"]) == {"bulk", "pseudobulk"} and len(xy) == 2
+              and np.allclose(exact[xy].to_numpy(), full.loc[exact.index, xy].to_numpy()))
+        check("both zoom modes: one figure each",
+              (out / "alignment_test_paired_modes_zoom.png").exists()
+              and (out / "alignment_test_paired_modes_zoom_exact.png").exists())
+        zt = plot_alignment.zoom_titles(["exact=E"])
+        check("--zoom-title: MODE=TITLE per mode, the other mode keeps its default; unknown mode refused",
+              zt["exact"] == "E" and zt["refit"] == plot_alignment.ZOOM_TITLES["refit"]
+              and plot_alignment.zoom_titles(["T"]) == {"refit": "T", "exact": "T"}
+              and raises(lambda: plot_alignment.zoom_titles({"crop": "x"}), ValueError))
         check("unknown title field refused",
               raises(lambda: plot_alignment.main(["--root", tmp, "--models", MODEL, "--paired-only",
                                                   "--zoom", "bulk", "pseudobulk", "--tag", "bad",

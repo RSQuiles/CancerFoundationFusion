@@ -76,7 +76,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import parse_with_config  # noqa: E402
+from evaluate._cli import add_row_labels_arg, display_name, parse_with_config, row_labels_or_exit  # noqa: E402
 from evaluate._plot_style import (  # noqa: E402
     DEFAULT_HIGHLIGHT_TOP,
     HAIRLINE,
@@ -189,6 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list", action="store_true", help="Print the available models and plots, then exit")
     from evaluate._recompute import add_recompute_arg
 
+    add_row_labels_arg(parser)
     add_recompute_arg(parser, comparison=True)
     return parser
 
@@ -425,8 +426,13 @@ def _add_footnote(fig, text: str) -> None:
     fig.text(0.01, 0.0, "\n".join(textwrap.wrap(text, width)), fontsize=7, color=MUTED, ha="left", va="top")
 
 
+def _row_labels(args) -> dict[str, str]:
+    """The ``--row-labels`` map ``main`` loaded (empty when a draw function is called alone)."""
+    return getattr(args, "row_label_map", None) or {}
+
+
 def _line_panel(data: pd.DataFrame, group: Group, x: str, y: str, xlabel: str, ylabel: str, title: str,
-                footnote: str, xticks: tuple[list, list] | None = None):
+                footnote: str, xticks: tuple[list, list] | None = None, labels: dict[str, str] | None = None):
     """Lines per row over ``x``, the entry count of the first model below as a strip."""
     plt = pyplot()
     rows = list(dict.fromkeys(data["row"]))
@@ -436,7 +442,7 @@ def _line_panel(data: pd.DataFrame, group: Group, x: str, y: str, xlabel: str, y
         d = data[data["row"] == row].sort_values(x)
         color, ls = style[row]
         ax.plot(d[x], d[y], color=color, linestyle=ls, linewidth=2 if ls == "-" else 1.4,
-                marker="o" if ls == "-" else None, markersize=3, label=row)
+                marker="o" if ls == "-" else None, markersize=3, label=display_name(row, labels))
     first = data[data["row"] == rows[0]].sort_values(x)
     ax_n.bar(first[x], first["n"], width=0.8 * (np.min(np.diff(first[x])) if len(first) > 1 else 1),
              color=SEQ_RAMP[1], edgecolor="none")
@@ -467,7 +473,7 @@ def draw_mae_by_bin(data: pd.DataFrame, group: Group, args):
     xlabel = "True bin" if width == 1 else f"True bin (groups of {width})"
     return _line_panel(data, group, "bin", "mae", xlabel, "Mean absolute error (bins)",
                        _title(group, "MAE by true bin", args.plan_id),
-                       _footnote(group, how + "Counts: entries per bin (first model)."))
+                       _footnote(group, how + "Counts: entries per bin (first model)."), labels=_row_labels(args))
 
 
 def draw_mae_by_target(data: pd.DataFrame, group: Group, args):
@@ -475,7 +481,7 @@ def draw_mae_by_target(data: pd.DataFrame, group: Group, args):
     return _line_panel(data, group, "group", "mae", "True value: zero, then quantile of the non-zero targets",
                        f"Mean absolute error ({group.space})", _title(group, "MAE by target", args.plan_id),
                        _footnote(group, "Quantile edges shared by the group's models; see the csv for them."),
-                       xticks=(list(labels["group"]), list(labels["label"])))
+                       xticks=(list(labels["group"]), list(labels["label"])), labels=_row_labels(args))
 
 
 def draw_rank_mae_by_target(data: pd.DataFrame, group: Group, args):
@@ -485,11 +491,12 @@ def draw_rank_mae_by_target(data: pd.DataFrame, group: Group, args):
                        "Mean absolute rank error", _title(group, "rank error by target", args.plan_id),
                        _footnote(group, "Ranks are percentiles over each sample's shared masked genes; "
                                         "tied targets share their average rank. " + _midpoint_note(group)),
-                       xticks=(ticks, [f"Q{q + 1}" for q in ticks]))
+                       xticks=(ticks, [f"Q{q + 1}" for q in ticks]), labels=_row_labels(args))
 
 
 def _draw_table(data: pd.DataFrame, group: Group, args, columns: list[Col], what: str, extra: str):
-    return draw_metric_table(data, list(data["row"]), columns, _title(group, what, args.plan_id),
+    return draw_metric_table(data, [display_name(r, _row_labels(args)) for r in data["row"]], columns,
+                             _title(group, what, args.plan_id),
                              highlight_note(args.highlight_top) + " " + _footnote(group, extra),
                              highlight_top=args.highlight_top)
 
@@ -521,7 +528,8 @@ def draw_per_sample_spearman(data: pd.DataFrame, group: Group, args):
     for part in ("whiskers", "caps"):
         for line in box[part]:
             line.set(color=INK_2, linewidth=0.8)
-    ax.set_xticks(range(1, len(rows) + 1), rows, rotation=30, ha="right")
+    ax.set_xticks(range(1, len(rows) + 1), [display_name(r, _row_labels(args)) for r in rows],
+                  rotation=30, ha="right")
     ax.set_ylabel("Per-sample Spearman (masked genes)")
     ax.grid(axis="y", color=HAIRLINE, linewidth=0.6)
     ax.set_axisbelow(True)
@@ -584,6 +592,7 @@ def main(argv: list[str] | None = None) -> Path | None:
     except ValueError as exc:
         sys.exit(f"Error: --name: {exc}")
     models = select_models(args.models, available, plan.plan_id)
+    args.row_label_map = row_labels_or_exit(args, models)
     plots = select_plots(args.plots)
 
     frames, cards = C.load_runs(layout, models, slug)
@@ -621,7 +630,7 @@ def main(argv: list[str] | None = None) -> Path | None:
                             "tie_aware": g.tie_aware, "tie_midpoint_models": g.midpoint_models,
                             "baseline_source": g.baseline_source, "notes": g.notes} for g in groups},
         "baselines": bool(args.baselines), "plots": written, "skipped": skipped,
-        "highlight_top": args.highlight_top,
+        "highlight_top": args.highlight_top, "row_labels": args.row_label_map,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     print(f"wrote {out_dir}")

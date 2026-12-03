@@ -79,6 +79,83 @@ def parse_mapping(value, option: str = "--labels") -> dict[str, str]:
     return out
 
 
+# ---- readable model names (--row-labels) ----------------------------------------------
+# Figures draw model names through display_name(); data files (CSV, parquet) keep the model
+# names, and manifests record the map under "row_labels" (renamed key by key by rename_model).
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REFERENCE_PREFIX = "ref:"      # GeneICL reference rows (evaluate.geneicl.compare)
+
+
+def add_row_labels_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--row-labels", nargs="*", default=None, metavar="MODEL=LABEL",
+        help="Readable model names in titles, legends and tables: MODEL=LABEL ..., a mapping in "
+             "--config, or a YAML file holding one (e.g. evaluate/configs/model_labels.yaml). "
+             "model@mvc gets '<label> (MVC)' unless it has its own key; data files keep model names")
+
+
+def _labels_file(value) -> Path | None:
+    """The YAML file ``value`` names (a string, or a one-item list), else None."""
+    if isinstance(value, (list, tuple)) and len(value) == 1:
+        value = value[0]
+    if isinstance(value, (str, Path)) and str(value).lower().endswith((".yaml", ".yml")) and "=" not in str(value):
+        path = Path(value)
+        if not path.is_absolute() and not path.exists():
+            path = PROJECT_ROOT / path
+        return path
+    return None
+
+
+def load_row_labels(value, option: str = "--row-labels") -> dict[str, str]:
+    """``{model: label}`` from ``MODEL=LABEL`` items, a mapping, or a YAML file of one.
+
+    One label may name several models (``pca`` and ``pca_leiden_s1`` are both PCA); only rows
+    drawn together must differ, which ``row_labels_or_exit`` checks on the plotted rows.
+    """
+    path = _labels_file(value)
+    if path is not None:
+        import yaml
+
+        if not path.exists():
+            raise ValueError(f"{option}: no such file {path}")
+        value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(value, dict):
+            raise ValueError(f"{option}: {path} must hold a MODEL: LABEL mapping")
+    return parse_mapping(value, option)
+
+
+def display_name(row: str, labels: dict[str, str] | None) -> str:
+    """The text drawn for a row: its own label; ``model@head`` -> ``<label> (HEAD)`` (``mvc`` in
+    capitals, a run tag as is); ``ref:<tag>`` -> ``<label or tag> (GeneICL)``; else ``row``."""
+    labels = labels or {}
+    if row in labels:
+        return labels[row]
+    if row.startswith(REFERENCE_PREFIX):
+        tag = row[len(REFERENCE_PREFIX):]
+        return f"{labels.get(tag, tag)} (GeneICL)"
+    if "@" in row:
+        model, head = row.split("@", 1)
+        return f"{labels.get(model, model)} ({head.upper() if head == 'mvc' else head})"
+    return row
+
+
+def row_labels_or_exit(args, rows=None) -> dict[str, str]:
+    """``load_row_labels(args.row_labels)``, exiting with the message on a bad value."""
+    import sys
+
+    try:
+        labels = load_row_labels(getattr(args, "row_labels", None))
+    except ValueError as exc:
+        sys.exit(f"Error: {exc}")
+    if rows is not None and labels:
+        shown = [display_name(r, labels) for r in rows]
+        dup = sorted({s for s in shown if shown.count(s) > 1})
+        if dup:
+            sys.exit(f"Error: --row-labels give several rows the name(s) {dup}")
+    return labels
+
+
 def format_title(template: str | None, default: str, **fields) -> str:
     """``template`` filled from ``fields``, or ``default`` when no template is given.
 

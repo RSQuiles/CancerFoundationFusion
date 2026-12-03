@@ -77,6 +77,10 @@ environments:
       source ~/.bashrc
       conda activate scvi || exit 1
 
+# ---- readable model names (figure steps only; compare / scoring steps refuse the key) ---
+definitions:
+  row_labels: &row_labels evaluate/configs/model_labels.yaml   # edit the names in that file
+
 tasks:
   # ---- 1. embeddings ------------------------------------------------------------------
   # Joint panel -> embeddings/<model>/{sc,bulk,pseudobulk}_test.h5ad: one call per model,
@@ -204,6 +208,7 @@ tasks:
       skip_unknown: true
       labels: {tissue_general: Tissue, cell_type: Cell type, assay: Assay, dataset_id: Dataset,
                modality: Modality, paired: Pair}
+      row_labels: *row_labels     # {label} in the titles
     steps:
       # Each modality on its own-panel embeddings -> results/representation/<model>/own_panel/
       umap_sc:
@@ -214,7 +219,7 @@ tasks:
           modality: sc
           subsample: 20000
           color: [tissue_general, cell_type, assay]
-          title: "{model}: {modality_name} ({part})"
+          title: "{label}: {modality_name} ({part})"
       umap_bulk_pb:
         script: umap
         foreach: {modality: [bulk, pseudobulk]}
@@ -223,7 +228,7 @@ tasks:
           variant: own_panel
           subsample: 20000
           color: [tissue_general]
-          title: "{model}: {modality_name} ({part})"
+          title: "{label}: {modality_name} ({part})"
       # One UMAP over the three modalities, joint panel -> results/representation/_alignment/<model>/
       # Stars: the mean embedding of each test pseudobulk's cells (all cells of the file, not
       # only the 5000 drawn), joined to its pseudobulk. Lines also join each bulk point to its
@@ -236,7 +241,7 @@ tasks:
           connect_pairs: true
           cell_means: true
           link_col: pseudobulk_id
-          title: "{model}: modality alignment ({counts})"
+          title: "{label}: modality alignment ({counts})"
       # Each modality pair and all three, matched: per tissue the same number of rows from
       # every modality (the smallest count; curated tissues only, seed 0), the rows the
       # matched scIB runs score -> alignment_test_<mods>_matched_cellxgene-archs4.png.
@@ -251,7 +256,7 @@ tasks:
           filter: ["tissue_label_source=cellxgene,archs4"]
           seed: 0
           color: [modality, tissue_general]
-          title: "{model}: {modalities}, matched per tissue ({counts})"
+          title: "{label}: {modalities}, matched per tissue ({counts})"
       # Bulk vs pseudobulk also for BulkFormer (no cells), as in scib_bulk_pb.
       alignment_matched_bulk_pb:
         script: alignment
@@ -274,7 +279,7 @@ tasks:
           # + alignment_test_paired_zoom: a UMAP refitted on the bulk and pseudobulk rows
           # alone, which resolves the island the full layout collapses them into
           zoom: [bulk, pseudobulk]
-          title: "{model}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
+          title: "{label}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
       # A few curated-tissue pseudobulks per tissue with their own cells and cell means
       # -> alignment_test_pb_cells_<filter>.png; the same pseudobulks for every model.
       alignment_pb_cells:
@@ -286,7 +291,7 @@ tasks:
           cells_per_pb: 15
           filter: ["tissue_label_source=cellxgene,archs4"]
           color: [pseudobulk_id, tissue_general]
-          title: "{model}: pseudobulks and their own cells ({counts})"
+          title: "{label}: pseudobulks and their own cells ({counts})"
 
   # ---- 3. integration: scIB (bulkFM env: scib_metrics) + link metrics ------------------
   # scIB -> results/scib_benchmark/<name>/; the summary -> results/integration/<name>/.
@@ -299,15 +304,7 @@ tasks:
       # (cell line, in vitro, xenograft), which are not tissues to conserve or align.
       filter: ["tissue_label_source=cellxgene,archs4"]
       n_jobs: 1
-      row_labels: &row_labels
-        sc_baseline: "sc only"
-        bulk_baseline: "bulk only"
-        bulk_sc_baseline: "sc + bulk"
-        unified_baseline: "sc + bulk + pb"
-        pca_leiden_s1: "PCA"
-        bulkformer_leiden_s1: "BulkFormer"
-        scvi_leiden_s1: "scVI (reference)"
-        harmony_leiden_s1: "Harmony (reference)"
+      row_labels: *row_labels
     steps:
       # Bulk vs pseudobulk on one joint panel: batch = modality, label = tissue. This is
       # the reference table for the later alignment-loss experiments. PCA is the
@@ -494,6 +491,7 @@ tasks:
           models: *recon_gen
           name: leiden_s1_baselines
           baselines: true
+          row_labels: *row_labels
       plot_mvc:
         script: reconstruction_plot
         environment: host
@@ -502,6 +500,7 @@ tasks:
           models: *recon_mvc
           name: leiden_s1_baselines_mvc
           baselines: true
+          row_labels: *row_labels
 
   # ---- 5. GeneICL benchmark (bulk downstream tasks) --------------------------------------
   # Final checkpoints. bulkformer's probe results are reused from earlier evaluations;
@@ -543,4 +542,5 @@ tasks:
           models: *geneicl_models
           reference: [scfoundation, en]
           name: leiden_s1_baselines
+          row_labels: *row_labels
           formats: [png, pdf]

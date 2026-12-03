@@ -317,6 +317,17 @@ def check_plot(tmp: Path, layout: ExperimentLayout) -> None:
           list(dict.fromkeys(cv_folds["metric"])) == ["spearman", "auroc"]
           and cv_manifest["cv_metrics"] == ["spearman", "auroc"])
     check("CV bars follow the --models order", cv_folds["row"].tolist()[:2] == ["fake2", "fake"])
+    labelled = plot_benchmark.main(root + ["--name", "labelled", "--plots", "cv_barplot", "summary_table",
+                                           "--row-labels", "fake=Fake model", "fake2=Second"])
+    lab_manifest = json.loads((labelled / "manifest.json").read_text(encoding="utf-8"))
+    check("--row-labels recorded in the manifest, CSVs keep model names",
+          lab_manifest["row_labels"] == {"fake": "Fake model", "fake2": "Second"}
+          and set(pd.read_csv(labelled / "cv_folds.csv")["row"]) == {"fake", "fake2"}
+          and lab_manifest["models"] == ["fake", "fake2"])
+    check("labels reach the drawn names", plot_benchmark._label("fake", lab_manifest["row_labels"]) == "Fake model"
+          and plot_benchmark._label("ref:en") == "en (GeneICL)")
+    check("two rows with one label refused", raises(lambda: plot_benchmark.main(
+        root + ["--name", "x", "--row-labels", "fake=Same", "fake2=Same"]), SystemExit))
     check("--cv-metrics: pooled OOF R2 refused", raises(lambda: plot_benchmark.main(
         root + ["--name", "x", "--plots", "cv_barplot", "--cv-metrics", "r2_pooled_oof"]), SystemExit))
     sub = plot_benchmark.main(root + ["--name", "only_fake2", "--models", "fake2", "--plots", "heatmaps"])

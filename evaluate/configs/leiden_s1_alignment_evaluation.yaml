@@ -8,7 +8,8 @@
 # the whole config reruns, skipping every result already present, so only the new models
 # are embedded, plotted, scored, reconstructed and probed; every comparison is rebuilt.
 # A seed-1 control (align_ctrl_s1) would be added to the model lists below (anchors runs,
-# all, scib_cross, scib_models, geneicl_models, row_labels).
+# all, scib_cross, scib_models, geneicl_models; its label goes in
+# evaluate/configs/model_labels.yaml).
 # The loss weights were calibrated (align_calib, checkpoints/align_calib/loss_balance.json):
 # each term pulls on the backbone with the same share of the reconstruction gradient at the
 # parent, so the runs differ in what they align, not in how hard they push.
@@ -79,6 +80,10 @@ environments:
       export GENEICL_PYTHON="$(command -v python)"
   host: {}                  # the env run_evaluation.sh activated (bulkFM: scib_metrics, matplotlib)
 
+# ---- readable model names (figure steps only; compare / scoring steps refuse the key) ---
+definitions:
+  row_labels: &row_labels evaluate/configs/model_labels.yaml   # edit the names in that file
+
 tasks:
   # ---- 1. embeddings (joint panel + own panel per modality) ----------------------------
   embed:
@@ -148,6 +153,7 @@ tasks:
       cap_labels: {paired: 0.1, "cell line": 0.1, "in vitro": 0.05, xenograft: 0.05}
       skip_unknown: true
       labels: {tissue_general: Tissue, modality: Modality, paired: Pair}
+      row_labels: *row_labels     # {label} in the titles
     steps:
       umap_bulk_pb:
         script: umap
@@ -160,7 +166,7 @@ tasks:
           variant: own_panel
           subsample: 20000
           color: [tissue_general]
-          title: "{model}: {modality_name} ({part})"
+          title: "{label}: {modality_name} ({part})"
       alignment:
         args:
           models: *all
@@ -169,7 +175,7 @@ tasks:
           connect_pairs: true
           cell_means: true
           link_col: pseudobulk_id
-          title: "{model}: modality alignment ({counts})"
+          title: "{label}: modality alignment ({counts})"
       # Each modality pair and all three, matched: per tissue the same number of rows from
       # every modality (the smallest count; curated tissues only, seed 0), the rows the
       # matched scIB runs score -> alignment_test_<mods>_matched_cellxgene-archs4.png.
@@ -184,7 +190,7 @@ tasks:
           filter: ["tissue_label_source=cellxgene,archs4"]
           seed: 0
           color: [modality, tissue_general]
-          title: "{model}: {modalities}, matched per tissue ({counts})"
+          title: "{label}: {modalities}, matched per tissue ({counts})"
       alignment_pairs:
         script: alignment
         args:
@@ -198,7 +204,7 @@ tasks:
           # + alignment_test_paired_zoom: a UMAP refitted on the bulk and pseudobulk rows
           # alone, which resolves the island the full layout collapses them into
           zoom: [bulk, pseudobulk]
-          title: "{model}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
+          title: "{label}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
       # A few curated-tissue pseudobulks per tissue with their 15 test cells and cell means
       # -> alignment_test_pb_cells_<filter>.png; the same pseudobulks for every model.
       alignment_pb_cells:
@@ -210,7 +216,7 @@ tasks:
           cells_per_pb: 15
           filter: ["tissue_label_source=cellxgene,archs4"]
           color: [pseudobulk_id, tissue_general]
-          title: "{model}: pseudobulks and their own cells ({counts})"
+          title: "{label}: pseudobulks and their own cells ({counts})"
 
   # ---- 3. integration: scIB + link metrics (bulkFM env) --------------------------------
   integration:
@@ -219,26 +225,7 @@ tasks:
       label_key: tissue_general
       filter: ["tissue_label_source=cellxgene,archs4"]
       n_jobs: 1
-      row_labels: &row_labels
-        unified_baseline: "parent (no alignment)"
-        align_ctrl: "control"
-        align_mmd: "+ MMD"
-        align_contrastive: "+ contrastive"
-        align_cdd: "+ CDD"
-        align_paired: "+ paired (InfoNCE)"
-        align_paired_mse: "+ paired (MSE)"
-        align_agg_ctrl: "agg batches, control"
-        align_agg: "+ aggregation (MSE)"
-        align_agg_infonce: "+ aggregation (InfoNCE)"
-        align_dat: "+ DAT"
-        align_combo_cdd: "paired + agg + CDD"
-        align_combo_contrastive: "paired + agg + contrastive"
-        align_combo_dat: "paired + agg + DAT"
-        align_combo_cdd_agg2: "paired + agg x2 + CDD"
-        align_combo_cdd_contrastive: "paired + agg + CDD + contrastive"
-        pca_leiden_s1: "PCA"
-        scvi_leiden_s1: "scVI (reference)"
-        harmony_leiden_s1: "Harmony (reference)"
+      row_labels: *row_labels
     steps:
       scib_bulk_pb:             # the main alignment table: batch = modality, label = tissue
         environment: host
@@ -394,22 +381,22 @@ tasks:
         script: reconstruction_plot
         environment: host
         foreach: {plan: *plans}
-        args: *cmp_main
+        args: {<<: *cmp_main, row_labels: *row_labels}
       plot_agg:
         script: reconstruction_plot
         environment: host
         foreach: {plan: *plans}
-        args: *cmp_agg
+        args: {<<: *cmp_agg, row_labels: *row_labels}
       plot_mvc:
         script: reconstruction_plot
         environment: host
         foreach: {plan: *plans}
-        args: *cmp_main_mvc
+        args: {<<: *cmp_main_mvc, row_labels: *row_labels}
       plot_agg_mvc:
         script: reconstruction_plot
         environment: host
         foreach: {plan: *plans}
-        args: *cmp_agg_mvc
+        args: {<<: *cmp_agg_mvc, row_labels: *row_labels}
 
   # ---- 5. GeneICL benchmark (bulk downstream tasks) --------------------------------------
   geneicl:
@@ -457,6 +444,7 @@ tasks:
           models: *geneicl_models
           reference: [scfoundation, en]
           name: leiden_s1_alignment
+          row_labels: *row_labels
           formats: [png, pdf]
       # Transfer SIS (evaluate/geneicl/transfer.py): relative probe gain of each run's bulk
       # embedding over align_ctrl (F1 macro, pooled R2), dataset-bootstrap CI, noise floor

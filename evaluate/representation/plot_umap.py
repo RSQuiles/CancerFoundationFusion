@@ -27,7 +27,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import format_title, parse_mapping, parse_with_config  # noqa: E402
+from evaluate._cli import (  # noqa: E402
+    add_row_labels_arg, display_name, format_title, parse_mapping, parse_with_config, row_labels_or_exit,
+)
 from experiments.layout import ExperimentLayout, canonical_modality  # noqa: E402
 from utils.sampling import filter_mask, filter_tag, parse_filter_specs, parse_label_caps, STRATIFY_MODES, stratified_subsample  # noqa: E402
 from evaluate.io import EMB_KEY, load_embedding, load_external  # noqa: E402
@@ -69,8 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Cap a category legend to its N most frequent values plus a \"+K more\" line "
                              "(default: every category is listed)")
     parser.add_argument("--title", default=None,
-                        help="Figure title; may use {model}, {modality}, {modality_name}, {part}, {filter} "
-                             "(default: '<model>: <modality> <part> [<filter>]')")
+                        help="Figure title; may use {model}, {label}, {modality}, {modality_name}, {part}, {filter} "
+                             "(default: '<label>: <modality> <part> [<filter>]', label from --row-labels)")
+    add_row_labels_arg(parser)
     parser.add_argument("--labels", nargs="*", default=None, metavar="COL=LABEL",
                         help="Readable names for obs columns in panel and legend titles "
                              "(e.g. tissue_general=Tissue); a mapping in --config")
@@ -117,13 +120,14 @@ def main(argv: list[str] | None = None) -> None:
     tag = filter_tag(filters)
     suffix = f"_{tag}" if tag else ""
     labels = parse_mapping(args.labels)
+    row_labels = row_labels_or_exit(args, args.models or None)
 
     if args.input is not None:
         adata = load_external(args.input, args.obsm_key)
         out_dir = args.out_dir or args.input.parent
         stem = out_dir / f"umap_{args.input.stem}{suffix}"
         title = format_title(args.title, args.input.stem + (f" [{tag}]" if tag else ""),
-                             model=args.input.stem, modality="", modality_name="", part="", filter=tag,
+                             model=args.input.stem, label=display_name(args.input.stem, row_labels), modality="", modality_name="", part="", filter=tag,
                              variant="")
         plot_one(prepare(adata, filters, args, args.input.name), stem, title, args, labels)
         return
@@ -141,8 +145,9 @@ def main(argv: list[str] | None = None) -> None:
             continue
         print(f"[{model}] {label} {args.part}")
         adata = load_embedding(layout, model, label, args.part, args.variant)
-        title = format_title(args.title, f"{model}: {label} {args.part}" + (f" [{tag}]" if tag else ""),
-                             model=model, modality=label, modality_name=DISPLAY_NAMES.get(label, label),
+        shown = display_name(model, row_labels)
+        title = format_title(args.title, f"{shown}: {label} {args.part}" + (f" [{tag}]" if tag else ""),
+                             model=model, label=shown, modality=label, modality_name=DISPLAY_NAMES.get(label, label),
                              part=args.part, filter=tag, variant=args.variant or "")
         plot_one(prepare(adata, filters, args, f"{model}/{label}_{args.part}"), stem, title, args, labels)
 

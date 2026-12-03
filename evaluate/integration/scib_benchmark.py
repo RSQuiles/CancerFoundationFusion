@@ -79,7 +79,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import parse_mapping, parse_quotas, parse_with_config  # noqa: E402
+from evaluate._cli import add_row_labels_arg, display_name, load_row_labels, parse_quotas, parse_with_config  # noqa: E402
 from evaluate.io import EMB_KEY, load_embedding, panel_hashes  # noqa: E402
 from evaluate.modalities import MOD_BULK, MOD_PB  # noqa: E402
 from experiments.layout import ExperimentLayout, canonical_modality, validate_model_name  # noqa: E402
@@ -125,8 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "one modality lacks gets 0 rows. Replaces --per-modality")
     parser.add_argument("--match-cap", type=int, default=None, metavar="N",
                         help="With --match-labels: at most N rows per label and modality")
-    parser.add_argument("--row-labels", nargs="*", default=None, metavar="MODEL=LABEL",
-                        help="Row names of the results table figure (default: the model names)")
+    add_row_labels_arg(parser)
     parser.add_argument("--plot-only", action="store_true",
                         help="Redraw the results table from an earlier run's CSVs (needs only plottable)")
     parser.add_argument("--plot-formats", nargs="+", default=["png", "pdf", "svg"],
@@ -351,7 +350,7 @@ def main(argv: list[str] | None = None) -> Path:
 
     args = parse_with_config(build_parser(), "scib", argv)
     try:
-        labels = parse_mapping(args.row_labels, "--row-labels")
+        labels = load_row_labels(args.row_labels)
     except ValueError as exc:
         sys.exit(f"Error: {exc}")
     layout = ExperimentLayout.from_root(args.root)
@@ -382,7 +381,7 @@ def main(argv: list[str] | None = None) -> Path:
     if not rows:
         sys.exit("Error: no model left to benchmark")
     models = list(dict.fromkeys(rows + ([args.pre_integrated] if args.pre_integrated else [])))
-    shown = [labels.get(r, r) for r in rows]
+    shown = [display_name(r, labels) for r in rows]
     if len(set(shown)) < len(shown):
         sys.exit(f"Error: --row-labels must give the rows unique names, got {shown}")
     modalities = [canonical_modality(m) for m in args.modalities]

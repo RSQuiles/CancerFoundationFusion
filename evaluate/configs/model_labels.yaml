@@ -1,0 +1,48 @@
+# Readable model names for every evaluate figure (titles, legends, tick labels, table rows).
+# Configs pass this file as `row_labels: evaluate/configs/model_labels.yaml`; on the CLI,
+# `--row-labels evaluate/configs/model_labels.yaml`. A relative path is resolved from the
+# project root.
+#
+# - A model missing here keeps its name in the figures.
+# - `model@mvc` rows (reconstruction, MVC head) are drawn as "<label> (MVC)", and GeneICL
+#   reference rows `ref:<tag>` as "<label or tag> (GeneICL)"; give `model@mvc` its own key
+#   to name it differently.
+# - One label may name several models (the same baseline under its GeneICL and embedding
+#   names); rows drawn in one figure must still get different names, else the script stops.
+# - Data files (CSV, parquet) keep the model names; manifests record this map.
+
+# baselines (CancerFoundation pretraining)
+sc_baseline: "sc only"
+bulk_baseline: "bulk only"
+bulk_sc_baseline: "sc + bulk"
+unified_baseline: "sc + bulk + pb (parent)"
+
+# alignment ablation (warm-started from unified_baseline)
+align_ctrl: "align: control"
+align_ctrl_s1: "align: control (seed 1)"
+align_mmd: "align: + MMD"
+align_contrastive: "align: + contrastive"
+align_cdd: "align: + CDD"
+align_paired: "align: + paired (InfoNCE)"
+align_paired_mse: "align: + paired (MSE)"
+align_agg_ctrl: "align: agg control"
+align_agg: "align: + aggregation (MSE)"
+align_agg_infonce: "align: + aggregation (InfoNCE)"
+align_dat: "align: + DAT"
+align_combo_cdd: "align: paired + agg + CDD"
+align_combo_contrastive: "align: paired + agg + contrastive"
+align_combo_dat: "align: paired + agg + DAT"
+align_combo_cdd_agg2: "align: paired + agg x2 + CDD"
+align_combo_cdd_contrastive: "align: paired + agg + CDD + contrastive"
+
+# other models and references (embedding names, then GeneICL / reconstruction names)
+bulkformer_leiden_s1: "BulkFormer"
+pca_leiden_s1: "PCA"
+scvi_leiden_s1: "scVI (reference)"
+harmony_leiden_s1: "Harmony (reference)"
+bulkformer: "BulkFormer"
+pca: "PCA"
+
+# GeneICL reference rows (--reference <tag>; drawn as "<label> (GeneICL)")
+scfoundation: "scFoundation"
+en: "Elastic net"

@@ -56,7 +56,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import format_title, parse_mapping, parse_quotas, parse_with_config  # noqa: E402
+from evaluate._cli import (  # noqa: E402
+    add_row_labels_arg, display_name, format_title, parse_mapping, parse_quotas, parse_with_config,
+    row_labels_or_exit,
+)
 from experiments.layout import ExperimentLayout, canonical_modality  # noqa: E402
 from utils.sampling import filter_mask, filter_tag, parse_filter_specs, parse_label_caps, STRATIFY_MODES, stratified_subsample  # noqa: E402
 from evaluate.io import EMB_KEY, load_embedding, panel_hashes  # noqa: E402
@@ -65,6 +68,33 @@ from utils.sampling import describe_match, link_keys, match_label_rows  # noqa: 
 from evaluate.representation.render import compute_umap, draw_umap_panels, save_coords, save_figure  # noqa: E402
 
 MODALITY_COL = "modality"
+
+
+ZOOM_MODES = ("refit", "exact")
+ZOOM_SUFFIX = {"refit": "_zoom", "exact": "_zoom_exact"}
+ZOOM_TITLES = {"refit": "{title} (UMAP refitted on {zoom})",
+               "exact": "{title} (zoom on {zoom}, same coordinates)"}
+
+
+def zoom_titles(value) -> dict[str, str]:
+    """``--zoom-title``: one template for every mode, or ``MODE=TITLE`` per mode."""
+    if not value:
+        return dict(ZOOM_TITLES)
+    if isinstance(value, dict):
+        per = {str(k): str(v) for k, v in value.items()}
+    else:
+        items = [value] if isinstance(value, str) else list(value)
+        tagged = [x.split("=", 1) for x in items if x.split("=", 1)[0] in ZOOM_MODES and "=" in x]
+        if tagged and len(tagged) == len(items):
+            per = {k: v for k, v in tagged}
+        elif not tagged and len(items) == 1:
+            per = {m: items[0] for m in ZOOM_MODES}
+        else:
+            raise ValueError(f"--zoom-title: one template, or MODE=TITLE for modes {ZOOM_MODES}, got {items}")
+    unknown = sorted(set(per) - set(ZOOM_MODES))
+    if unknown:
+        raise ValueError(f"--zoom-title names unknown modes {unknown}; choose from {ZOOM_MODES}")
+    return {**ZOOM_TITLES, **per}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -104,9 +134,13 @@ def build_parser() -> argparse.ArgumentParser:
                         help="obs column linking cells to their pseudobulk (pseudobulk_id) or pair (paired)")
     parser.add_argument("--min-cells", type=int, default=5, help="Cells a key needs for its star")
     parser.add_argument("--zoom", nargs="*", default=None, metavar="MOD",
-                        help="Also draw alignment_<...>_zoom: the same rows of these modalities (e.g. bulk "
-                             "pseudobulk; cell_mean for the stars) with a UMAP refitted on them alone, which "
-                             "resolves an island the full layout collapsed. Its coordinates are its own")
+                        help="Also draw a figure of only the rows of these modalities (e.g. bulk pseudobulk; "
+                             "cell_mean for the stars), laid out as --zoom-mode says")
+    parser.add_argument("--zoom-mode", nargs="+", choices=ZOOM_MODES, default=["refit"],
+                        help="refit (default): a UMAP fitted on those rows alone (alignment_<...>_zoom), which "
+                             "resolves an island the full layout collapsed; its coordinates are its own. "
+                             "exact: the full figure's coordinates, axes fitted to those rows "
+                             "(alignment_<...>_zoom_exact), a true zoom. Both modes: one figure each")
     pb = parser.add_argument_group(
         "pseudobulks with their cells (--pb-cells)",
         "A few pseudobulks per tissue, each with a subset of its own cells and their mean, in "
@@ -143,14 +177,13 @@ def build_parser() -> argparse.ArgumentParser:
                              "(default: every category is listed)")
     parser.add_argument("--title", default=None,
                         help="Figure title; may use {model}, {label}, {part}, {modalities}, {counts}, {filter}, "
-                             "{variant} (default: '<model>: alignment (<part>) <counts> [<filter>]')")
-    parser.add_argument("--zoom-title", default=None,
-                        help="Title of the --zoom figure: the --title fields (counts and modalities of the "
-                             "zoomed rows) plus {zoom} (its modalities) and {title} (the full figure's "
-                             "title). Default: '{title} (UMAP refitted on {zoom})'")
-    parser.add_argument("--row-labels", nargs="*", default=None, metavar="MODEL=LABEL",
-                        help="Readable model names for the {label} title field (a mapping in --config); "
-                             "a model without one uses its name")
+                             "{variant} (default: '<label>: alignment (<part>) <counts> [<filter>]', label from --row-labels)")
+    parser.add_argument("--zoom-title", nargs="+", default=None, metavar="[MODE=]TITLE",
+                        help="Title of the --zoom figures: one template for every mode, or MODE=TITLE per "
+                             "mode (a mapping in --config). Fields: those of --title (counts and modalities "
+                             "of the zoomed rows) plus {zoom} (its modalities), {zoom_mode} and {title} "
+                             f"(the full figure's title). Defaults: {ZOOM_TITLES}")
+    add_row_labels_arg(parser)
     parser.add_argument("--tag", default=None,
                         help="Appended to the file names (alignment_<part><mode>_<tag>[_zoom]), so a figure "
                              "with other titles or settings does not replace an evaluation's own")
@@ -503,18 +536,23 @@ def main(argv: list[str] | None = None) -> None:
     suffix = output_suffix(args, tag) + (f"_{args.tag}" if args.tag else "")
     layout = ExperimentLayout.from_root(args.root)
     labels = parse_mapping(args.labels)
-    row_labels = parse_mapping(args.row_labels, "--row-labels")
+    row_labels = row_labels_or_exit(args, args.models)
     zoom_mods = [m if m == MOD_CELL_MEAN else canonical_modality(m) for m in (args.zoom or [])]
     if zoom_mods and args.pb_cells:
         sys.exit("Error: --zoom is for the modality figures, not --pb-cells")
+    zoom_modes = list(dict.fromkeys(args.zoom_mode)) if zoom_mods else []
+    try:
+        z_templates = zoom_titles(args.zoom_title)
+    except ValueError as exc:
+        sys.exit(f"Error: {exc}")
 
     from evaluate._recompute import skip_existing
 
     for model in args.models:
         out_dir = args.out_dir or layout.alignment_dir(model, args.variant)
         stem = out_dir / f"alignment_{args.part}{suffix}"
-        zoom_stem = stem.with_name(stem.name + "_zoom")
-        wanted = [stem.with_suffix(".png")] + ([zoom_stem.with_suffix(".png")] if zoom_mods else [])
+        zoom_stems = {m: stem.with_name(stem.name + ZOOM_SUFFIX[m]) for m in zoom_modes}
+        wanted = [stem.with_suffix(".png")] + [z.with_suffix(".png") for z in zoom_stems.values()]
         if skip_existing(f"{model}: {stem.name}.png", wanted, args.recompute):
             continue
         print(f"[{model}] alignment of {args.part}" + (" (pseudobulks with their cells)" if args.pb_cells else ""))
@@ -542,8 +580,9 @@ def main(argv: list[str] | None = None) -> None:
 
         counts = obs[MODALITY_COL].value_counts().to_dict()
         count_text = ", ".join(f"{k}={v}" for k, v in counts.items())
-        default = f"{model}: alignment ({args.part}) {count_text}" + (f" [{tag}]" if tag else "")
-        fields = dict(model=model, label=row_labels.get(model, model), part=args.part, filter=tag,
+        shown = display_name(model, row_labels)
+        default = f"{shown}: alignment ({args.part}) {count_text}" + (f" [{tag}]" if tag else "")
+        fields = dict(model=model, label=shown, part=args.part, filter=tag,
                       variant=args.variant or "")
         title = format_title(args.title, default, counts=count_text,
                              modalities=", ".join(str(k) for k in counts), **fields)
@@ -569,24 +608,30 @@ def main(argv: list[str] | None = None) -> None:
             n_mods = obs.loc[keep, MODALITY_COL].nunique()
             if keep.sum() < 5 or n_mods < 2:
                 print(f"  [warn] zoom: {int(keep.sum())} rows of {n_mods} modalities in {zoom_mods}; skipped")
-            else:
-                print(f"  zoom: UMAP refitted on {int(keep.sum())} rows of {zoom_mods}")
-                z_coords = compute_umap(combined.obsm[EMB_KEY][keep], args.n_neighbors, args.min_dist, args.seed)
-                z_obs = obs[keep]
+                zoom_stems = {}
+            z_obs = obs[keep]
+            z_highlight = {k: v[keep] for k, v in highlight.items()}
+            z_counts = z_obs[MODALITY_COL].value_counts().to_dict()
+            for mode, z_stem in zoom_stems.items():
+                if mode == "refit":
+                    print(f"  zoom (refit): UMAP refitted on {int(keep.sum())} rows of {zoom_mods}")
+                    z_coords = compute_umap(combined.obsm[EMB_KEY][keep], args.n_neighbors, args.min_dist,
+                                            args.seed)
+                else:
+                    print(f"  zoom (exact): the full figure's coordinates of {int(keep.sum())} rows of {zoom_mods}")
+                    z_coords = coords[keep]
                 z_segments = figure_segments(z_coords, z_obs, link[keep], pairs[keep], args)
-                z_highlight = {k: v[keep] for k, v in highlight.items()}
-                z_counts = z_obs[MODALITY_COL].value_counts().to_dict()
-                z_title = format_title(args.zoom_title or "{title} (UMAP refitted on {zoom})", "",
+                z_title = format_title(z_templates[mode], "",
                                        counts=", ".join(f"{k}={v}" for k, v in z_counts.items()),
                                        modalities=", ".join(str(k) for k in z_counts),
-                                       zoom=", ".join(zoom_mods), title=title, **fields)
+                                       zoom=", ".join(zoom_mods), zoom_mode=mode, title=title, **fields)
                 fig = draw_umap_panels(z_coords, z_obs, args.color, modality_col=MODALITY_COL,
                                        skip_unknown=args.skip_unknown, title=z_title,
                                        segments=z_segments, highlight=z_highlight, labels=labels,
                                        max_legend_entries=args.max_legend_entries,
                                        marker_style="paired" if args.paired_only else None)
-                save_figure(fig, zoom_stem.with_suffix(".png"), dpi=args.dpi)
-                save_coords(z_obs, z_coords, zoom_stem.with_suffix(".parquet"))
+                save_figure(fig, z_stem.with_suffix(".png"), dpi=args.dpi)
+                save_coords(z_obs, z_coords, z_stem.with_suffix(".parquet"))
         if selection is not None:
             import json
 

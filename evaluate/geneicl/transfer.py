@@ -67,7 +67,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import parse_mapping, parse_with_config  # noqa: E402
+from evaluate._cli import add_row_labels_arg, display_name, parse_mapping, parse_with_config, row_labels_or_exit  # noqa: E402
 from evaluate.geneicl import suite as S  # noqa: E402
 from evaluate.geneicl.compare import METRICS, available_models, load_runs, per_task_table  # noqa: E402
 from evaluate.geneicl.run_probe import OUT_STEM, TAG_SEP, probe_dir, split_row, task_name  # noqa: E402
@@ -112,7 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-boot", type=int, default=2000)
     p.add_argument("--n-perm", type=int, default=10000)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--row-labels", nargs="*", default=None, metavar="MODEL=LABEL")
+    add_row_labels_arg(p)
     p.add_argument("--highlight-top", type=int, default=2)
     p.add_argument("--formats", nargs="+", default=["png", "pdf"])
     p.add_argument("--dpi", type=int, default=200)
@@ -397,7 +397,7 @@ def pairwise_figure(pw: pd.DataFrame, labels: dict[str, str], title: str):
             sig = bool(np.isfinite(a) and np.isfinite(b) and (a > 0 or b < 0))
             ax.text(j, i, f"{v:+.3f}\n[{a:+.2f}, {b:+.2f}]", ha="center", va="center", fontsize=fs,
                     color="white" if abs(v) > 0.6 * lim else INK, fontweight="bold" if sig else "normal")
-    names = [labels.get(r, r) for r in rows]
+    names = [display_name(r, labels) for r in rows]
     ax.set_xticks(range(n))
     ax.set_xticklabels(names, rotation=60, ha="right", fontsize=8)
     ax.set_yticks(range(n))
@@ -442,7 +442,7 @@ def forest(summary: pd.DataFrame, labels: dict[str, str], note: str, title: str)
                 ax.plot([r["ci_lo"], r["ci_hi"]], [yy, yy], color=c, linewidth=1.6, zorder=2)
                 ax.plot(r["suite_tsis"], yy, "o", color=c, markersize=5, zorder=3)
             ax.set_yticks(y)
-            ax.set_yticklabels([labels.get(mm, mm) for mm in sub["model"]], fontsize=8)
+            ax.set_yticklabels([display_name(mm, labels) for mm in sub["model"]], fontsize=8)
             ax.grid(axis="x", color=HAIRLINE, linewidth=0.6)
             ax.set_title(f"{s} (vs {sub['baselines'].iloc[0]}): {m}", fontsize=9, color=INK, loc="left")
             ax.set_xlabel("transfer SIS (relative gain)", fontsize=8)
@@ -464,7 +464,7 @@ def table_figure(summary: pd.DataFrame, labels: dict[str, str], note: str, title
     cols = [Col(f"{s}:{m}", m, s, "max", "{:+.3f}") for s, m in wide.columns]
     foot = f"Suite tSIS = relative probe gain over the set's best baseline. Noise floor: {note}. " + \
         highlight_note(highlight_top)
-    return draw_metric_table(frame, [labels.get(m, m) for m in order], cols, title, foot,
+    return draw_metric_table(frame, [display_name(m, labels) for m in order], cols, title, foot,
                              highlight_top=highlight_top)
 
 
@@ -491,7 +491,7 @@ def wins_figure(wins: pd.DataFrame, labels: dict[str, str], title: str):
     ax.set_xlim(0, 1)
     ax.set_xlabel("share of tasks where the baseline scores highest", fontsize=8)
     handles = [plt.Rectangle((0, 0), 1, 1, color=colors[b]) for b in bases]
-    ax.legend(handles, [labels.get(b, b) for b in bases], fontsize=8, frameon=False,
+    ax.legend(handles, [display_name(b, labels) for b in bases], fontsize=8, frameon=False,
               loc="upper left", bbox_to_anchor=(1.01, 1.0))
     ax.set_title(title, fontsize=10, color=INK, loc="left")
     fig.text(0.01, 0.005, "Numbers: tasks won (ties go to the first baseline listed; see n_ties in "
@@ -509,7 +509,7 @@ def main(argv: list[str] | None = None) -> Path:
     args = parse_with_config(build_parser(), "geneicl_transfer", argv)
     note_comparison(args)
     layout = ExperimentLayout.from_root(args.root)
-    labels = parse_mapping(args.row_labels, "--row-labels")
+    labels = row_labels_or_exit(args)
     unknown = sorted(set(args.metrics) - set(METRIC_TYPE))
     if unknown:
         sys.exit(f"Error: unknown --metrics {unknown}; choose from {sorted(METRIC_TYPE)}")

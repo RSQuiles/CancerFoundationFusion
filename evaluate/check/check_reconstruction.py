@@ -378,6 +378,11 @@ def check_plots(tmp: Path, layout: ExperimentLayout) -> None:
           alone == layout.task_plot_dir("reconstruction", slug, "alone") and (out / "manifest.json").exists())
     check("single model: no cross-space group",
           not (alone / "all").exists() and (alone / "bins51" / "mae_by_bin.png").exists())
+    labelled = plot_reconstruction.main(base + ["--name", "labelled", "--models", "cf_good", "--plots",
+                                                "metrics_table", "--row-labels", "cf_good=Good model"])
+    check("--row-labels recorded, model names kept in the manifest",
+          json.loads((labelled / "manifest.json").read_text())["row_labels"] == {"cf_good": "Good model"}
+          and json.loads((labelled / "manifest.json").read_text())["models"] == ["cf_good"])
     everything = plot_reconstruction.main(base + ["--name", "everything", "--plots", "metrics_table"])
     check("no --models: every model with results",
           set(json.loads((everything / "manifest.json").read_text())["models"]) >= set(models))

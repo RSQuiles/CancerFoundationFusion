@@ -54,7 +54,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate._cli import parse_mapping, parse_with_config  # noqa: E402
+from evaluate._cli import add_row_labels_arg, display_name, row_labels_or_exit  # noqa: E402
+from evaluate._cli import parse_with_config  # noqa: E402
 from evaluate.io import EMB_KEY, load_embedding, panel_hashes  # noqa: E402
 from evaluate.modalities import MOD_BULK, MOD_PB, MOD_SC, PAIRED_COL  # noqa: E402
 from experiments.layout import ExperimentLayout, validate_model_name  # noqa: E402
@@ -95,8 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--links-from", nargs="*", default=[], metavar="NAME",
                    help="Reuse the link metrics of earlier analyses (results/integration/<name>/links.csv) "
                         "instead of reading embeddings: each model from the first analysis that has it")
-    p.add_argument("--row-labels", nargs="*", default=None, metavar="MODEL=LABEL",
-                   help="Display names of the models in the figure (a mapping in --config)")
+    add_row_labels_arg(p)
     p.add_argument("--title", default=None, help="Figure title (default: 'Integration: <name>')")
     p.add_argument("--highlight-top", type=int, default=2,
                    help="Metric tables: shade the top N values of each column, darker = better (0 = no shading; the best stays bold)")
@@ -414,7 +414,7 @@ def figure(summary: pd.DataFrame, labels: dict[str, str], scib_meta: dict[str, d
     if names:  # bio conservation of the widest run (the one with the most modalities)
         widest = max(names, key=lambda n: len(scib_meta[n].get("modalities") or []))
         cols.append(Col(f"scib_{widest}_bio", scib_header(widest, scib_meta[widest]), "scIB bio", "max"))
-    row_names = [labels.get(m, m) for m in summary.index]
+    row_names = [display_name(m, labels) for m in summary.index]
     footnote = (f"Link metrics: cosine similarity between per-key mean embeddings ({args.part} split; cell means "
                 f"need >= {args.min_cells} cells), averaged over both directions. top-1: own partner is the "
                 "nearest (chance = 1/candidates). rank: normalized rank of the own partner among all "
@@ -434,7 +434,7 @@ def main(argv: list[str] | None = None) -> Path:
         sys.exit("Error: give --models and --name")
     layout = ExperimentLayout.from_root(args.root)
     out_dir = layout.integration_dir(args.name)
-    labels = parse_mapping(args.row_labels, "--row-labels")
+    labels = row_labels_or_exit(args, args.models)
     filters = parse_filter_specs(args.label_filter)
     models = [validate_model_name(m) for m in args.models]
 

@@ -130,29 +130,9 @@ definitions:
   geneicl_cv_metrics: &geneicl_cv_metrics [auroc, balanced_accuracy, f1_macro, spearman, r2]
   geneicl_vs_unified: &geneicl_vs_unified [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
                                            align_combo_cdd, align_combo_cdd_agg2, pca, bulkformer]
-  row_labels: &row_labels
-    sc_baseline: "sc only"
-    bulk_baseline: "bulk only"
-    bulk_sc_baseline: "sc + bulk"
-    unified_baseline: "sc + bulk + pb (parent)"
-    align_ctrl: "align: control"
-    align_mmd: "align: + MMD"
-    align_contrastive: "align: + contrastive"
-    align_cdd: "align: + CDD"
-    align_paired: "align: + paired (InfoNCE)"
-    align_paired_mse: "align: + paired (MSE)"
-    align_agg_ctrl: "align: agg control"
-    align_agg: "align: + aggregation (MSE)"
-    align_agg_infonce: "align: + aggregation (InfoNCE)"
-    align_dat: "align: + DAT"
-    align_combo_cdd: "align: paired + agg + CDD"
-    align_combo_contrastive: "align: paired + agg + contrastive"
-    align_combo_dat: "align: paired + agg + DAT"
-    align_combo_cdd_agg2: "align: paired + agg x2 + CDD"
-    bulkformer_leiden_s1: "BulkFormer"
-    pca_leiden_s1: "PCA"
-    scvi_leiden_s1: "scVI (reference)"
-    harmony_leiden_s1: "Harmony (reference)"
+  # Readable model names, shared by every evaluation config: edit them in that file. Only
+  # figure steps take the key (compare / scoring steps refuse unknown keys).
+  row_labels: &row_labels evaluate/configs/model_labels.yaml
 
 tasks:
   # ---- 1. reconstruction -> results/reconstruction/_compare|_plots/<plan>/<name>/ ----------
@@ -175,16 +155,17 @@ tasks:
       plot_all:                 # tables for all rows (line plots skipped: > 8 rows)
         script: reconstruction_plot
         foreach: {plan: *plans}
-        args: *recon_all_args
+        args: {<<: *recon_all_args, row_labels: *row_labels}
       plot_all_mvc:
         script: reconstruction_plot
         foreach: {plan: *plans}
-        args: *recon_all_mvc_args
+        args: {<<: *recon_all_mvc_args, row_labels: *row_labels}
       plot_focus:               # <= 8 rows: every figure, line plots included
         script: reconstruction_plot
         foreach: {plan: *plans}
         args:
           name: baselines_vs_alignment_focus
+          row_labels: *row_labels
           models: *recon_focus
           baselines: true
       plot_focus_mvc:
@@ -192,6 +173,7 @@ tasks:
         foreach: {plan: *plans}
         args:
           name: baselines_vs_alignment_focus_mvc
+          row_labels: *row_labels
           models: *recon_focus_mvc
           baselines: true
       # Baselines against the combined unified models: tables and line plots
@@ -212,11 +194,11 @@ tasks:
       plot_vs_unified:
         script: reconstruction_plot
         foreach: {plan: *plans}
-        args: *recon_vs_unified_args
+        args: {<<: *recon_vs_unified_args, row_labels: *row_labels}
       plot_vs_unified_mvc:
         script: reconstruction_plot
         foreach: {plan: *plans}
-        args: *recon_vs_unified_mvc_args
+        args: {<<: *recon_vs_unified_mvc_args, row_labels: *row_labels}
 
   # ---- 2. integration -> results/integration/<name>/ -------------------------------------
   integration:
@@ -268,6 +250,7 @@ tasks:
           name: baselines_vs_alignment
           models: *geneicl_models
           reference: [scfoundation, en]
+          row_labels: *row_labels
           formats: [png, pdf]
       # Every model and baseline as bars with error bars = SD over the 5 CV folds; the
       # bars follow geneicl_cv_models, the panels geneicl_cv_metrics (both in definitions).
@@ -280,6 +263,7 @@ tasks:
           models: *geneicl_cv_models
           plots: [cv_barplot]
           cv_metrics: *geneicl_cv_metrics
+          row_labels: *row_labels
           formats: [png, pdf]
       # Baselines against the combined unified models only
       geneicl_compare_vs_unified:
@@ -296,6 +280,7 @@ tasks:
           name: baselines_vs_unified
           models: *geneicl_vs_unified
           reference: [scfoundation, en]
+          row_labels: *row_labels
           formats: [png, pdf]
       # Transfer SIS across the two evaluations (probe CSVs only), one baseline set per
       # question: does multimodal pretraining help bulk tasks (vs bulk only), do the
@@ -323,8 +308,8 @@ tasks:
   # collapses them into. From the joint-panel embeddings both evaluations wrote (CPU, a
   # UMAP per model). Titles: {label} is the model's row label below, {model} its name;
   # {counts} / {modalities} are each figure's own rows; the zoom title adds {zoom} and
-  # {title}. tag keeps these files apart from the evaluations' own
-  # alignment_test_paired[_zoom].png (-> alignment_test_paired_compare[_zoom].png).
+  # {title}, {zoom_mode}. tag keeps these files apart from the evaluations' own
+  # alignment_test_paired[_zoom].png (-> alignment_test_paired_compare[_zoom|_zoom_exact].png).
   paired_umaps:
     steps:
       alignment_paired_selected:
@@ -340,11 +325,16 @@ tasks:
           cell_means: true
           link_col: paired
           zoom: [bulk, pseudobulk]
+          # exact: the full figure's coordinates, axes fitted to bulk + pseudobulk (a true
+          # zoom, _zoom_exact); refit: a UMAP fitted on them alone (_zoom, own coordinates)
+          zoom_mode: [exact, refit]
           tag: compare
           row_labels: *row_labels
           labels: {modality: Modality, paired: Pair}
           title: "{label}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
-          zoom_title: "{label}: test pairs, bulk and pseudobulk (UMAP refitted on them; {counts})"
+          zoom_title:
+            exact: "{label}: test pairs, zoom on bulk and pseudobulk ({counts})"
+            refit: "{label}: test pairs, bulk and pseudobulk only, separate UMAP ({counts})"
 
   # ---- templates: other figures from existing embeddings (disabled; --only runs them) -----
   # These compute a UMAP (CPU, minutes per model) but embed nothing. Copy a step, set the
@@ -359,6 +349,7 @@ tasks:
       cap_labels: {paired: 0.1, "cell line": 0.1, "in vitro": 0.05, xenograft: 0.05}
       skip_unknown: true
       labels: {tissue_general: Tissue, modality: Modality, paired: Pair}
+      row_labels: *row_labels     # the {label} title field and the default titles
     steps:
       alignment_selected:       # joint UMAP of the three modalities, with cell means
         script: alignment
@@ -370,7 +361,7 @@ tasks:
           connect_pairs: true
           cell_means: true
           link_col: pseudobulk_id
-          title: "{model}: modality alignment ({counts})"
+          title: "{label}: modality alignment ({counts})"
       alignment_pb_cells_selected:   # pseudobulks with their own cells (same rows for every model)
         script: alignment
         environment: container
@@ -379,7 +370,7 @@ tasks:
           pb_cells: true
           filter: ["tissue_label_source=cellxgene,archs4"]
           color: [pseudobulk_id, tissue_general]
-          title: "{model}: pseudobulks and their own cells ({counts})"
+          title: "{label}: pseudobulks and their own cells ({counts})"
       umap_bulk_pb_selected:    # each modality on its own-panel embedding
         script: umap
         environment: container
@@ -389,4 +380,4 @@ tasks:
           variant: own_panel
           subsample: 20000
           color: [tissue_general]
-          title: "{model}: {modality_name} ({part})"
+          title: "{label}: {modality_name} ({part})"
