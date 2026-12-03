@@ -261,6 +261,14 @@ def _legend_column_inches(fig, lax, renderer) -> float:
     return max(b.x1 for b in boxes if b is not None) / fig.dpi - left / fig.dpi + LEGEND_PAD_INCHES
 
 
+# Link kinds of plot_alignment's segments: (line style, legend label). Same color for all.
+LINK_STYLES = {
+    "cells_pb": ("solid", "cells mean - pseudobulk"),
+    "pb_bulk": ((0, (5, 3)), "pseudobulk - bulk"),
+    "sc_bulk": ((0, (1, 1.5)), "cells - bulk"),
+}
+
+
 def draw_umap_panels(
     coords: np.ndarray,
     obs: pd.DataFrame,
@@ -279,7 +287,9 @@ def draw_umap_panels(
 
     ``color_keys`` may include ``modality_col`` itself, which colours by the fixed
     modality palette. ``segments`` (each a (2, 2) array) are drawn faintly under the
-    points of every panel. ``highlight`` maps a colour key to a boolean mask; rows
+    points of every panel; a dict ``{kind: segments}`` draws each kind with its
+    ``LINK_STYLES`` line style (cells mean -> pseudobulk solid, pseudobulk -> bulk dashed)
+    and adds a "Links" legend to the first panel. ``highlight`` maps a colour key to a boolean mask; rows
     outside it are drawn grey in that panel (e.g. unpaired rows on the pair panel).
     ``labels`` maps an obs column to the name shown in panel and legend titles
     (``{"tissue_general": "Tissue"}``); category values are drawn as they are.
@@ -291,6 +301,10 @@ def draw_umap_panels(
     how many modalities the rows hold.
     """
     labels = labels or {}
+    if isinstance(segments, dict):
+        segment_kinds = {k: v for k, v in segments.items() if v}
+    else:
+        segment_kinds = {"": segments} if segments else {}
     modality_label = labels.get(modality_col or "modality", "Modality")
     modality = (
         obs[modality_col].astype(str).to_numpy()
@@ -313,10 +327,13 @@ def draw_umap_panels(
         lax.set_axis_off()
         legend_axes.append(lax)
     for ax, lax, key in zip(axes, legend_axes, keys):
-        if segments:
+        for kind, segs in segment_kinds.items():
             from matplotlib.collections import LineCollection
 
-            ax.add_collection(LineCollection(segments, colors="black", linewidths=0.3, alpha=0.25, zorder=0))
+            typed = kind in LINK_STYLES     # thicker, so a dash pattern can be seen
+            ax.add_collection(LineCollection(segs, colors="black", linewidths=0.7 if typed else 0.3,
+                                             alpha=0.4 if typed else 0.25, zorder=0,
+                                             linestyles=LINK_STYLES.get(kind, ("solid", kind))[0]))
         if key is None:
             _scatter(ax, coords, modality, scheme=marker_style)
             _style_axes(ax, "embedding", axis_labels)
@@ -344,6 +361,17 @@ def draw_umap_panels(
             if modality is not None and len(np.unique(modality)) > 1:
                 ax.legend(handles=_modality_handles(modality, colored=False, scheme=marker_style), title=modality_label,
                           fontsize=7, title_fontsize=7, loc="lower left", frameon=True, framealpha=0.85)
+    if len(segment_kinds) > 1 or any(k in LINK_STYLES for k in segment_kinds):
+        from matplotlib.lines import Line2D
+
+        handles = [Line2D([], [], color="black", linewidth=0.8, alpha=0.6,
+                          linestyle=LINK_STYLES.get(k, ("solid", k))[0],
+                          label=LINK_STYLES.get(k, ("solid", k))[1]) for k in segment_kinds]
+        old = axes[0].get_legend()
+        axes[0].legend(handles=handles, title="Links", fontsize=7, title_fontsize=7, loc="best",
+                       frameon=True, framealpha=0.85)
+        if old is not None:
+            axes[0].add_artist(old)
     if title:
         fig.suptitle(title, fontsize=12, fontweight="bold")
     # Lay the columns out in inches (no tight_layout, which would rescale them): each

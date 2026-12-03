@@ -103,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--link-col", default="pseudobulk_id",
                         help="obs column linking cells to their pseudobulk (pseudobulk_id) or pair (paired)")
     parser.add_argument("--min-cells", type=int, default=5, help="Cells a key needs for its star")
+    parser.add_argument("--zoom", nargs="*", default=None, metavar="MOD",
+                        help="Also draw alignment_<...>_zoom: the same rows of these modalities (e.g. bulk "
+                             "pseudobulk; cell_mean for the stars) with a UMAP refitted on them alone, which "
+                             "resolves an island the full layout collapsed. Its coordinates are its own")
     pb = parser.add_argument_group(
         "pseudobulks with their cells (--pb-cells)",
         "A few pseudobulks per tissue, each with a subset of its own cells and their mean, in "
@@ -138,8 +142,18 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Cap a category legend to its N most frequent values plus a \"+K more\" line "
                              "(default: every category is listed)")
     parser.add_argument("--title", default=None,
-                        help="Figure title; may use {model}, {part}, {modalities}, {counts}, {filter} "
-                             "(default: '<model>: alignment (<part>) <counts> [<filter>]')")
+                        help="Figure title; may use {model}, {label}, {part}, {modalities}, {counts}, {filter}, "
+                             "{variant} (default: '<model>: alignment (<part>) <counts> [<filter>]')")
+    parser.add_argument("--zoom-title", default=None,
+                        help="Title of the --zoom figure: the --title fields (counts and modalities of the "
+                             "zoomed rows) plus {zoom} (its modalities) and {title} (the full figure's "
+                             "title). Default: '{title} (UMAP refitted on {zoom})'")
+    parser.add_argument("--row-labels", nargs="*", default=None, metavar="MODEL=LABEL",
+                        help="Readable model names for the {label} title field (a mapping in --config); "
+                             "a model without one uses its name")
+    parser.add_argument("--tag", default=None,
+                        help="Appended to the file names (alignment_<part><mode>_<tag>[_zoom]), so a figure "
+                             "with other titles or settings does not replace an evaluation's own")
     parser.add_argument("--labels", nargs="*", default=None, metavar="COL=LABEL",
                         help="Readable names for obs columns in panel and legend titles "
                              "(e.g. tissue_general=Tissue); a mapping in --config")
@@ -164,17 +178,19 @@ def pair_ids(obs: pd.DataFrame, col: str) -> pd.Series:
     return ids.where(ids > 0).map(lambda v: str(int(v)) if pd.notna(v) else np.nan)
 
 
-def pair_segments(coords: np.ndarray, obs: pd.DataFrame, pairs: pd.Series) -> list[np.ndarray]:
-    """One (2, 2) segment per bulk point and per other modality present in its pair."""
+def pair_segments(coords: np.ndarray, obs: pd.DataFrame, pairs: pd.Series) -> dict[str, list[np.ndarray]]:
+    """One (2, 2) segment per bulk point and per other modality present in its pair, by
+    kind: ``pb_bulk`` (to the pair's pseudobulk centroid), ``sc_bulk`` (to its cells')."""
     frame = pd.DataFrame({"pair": pairs.to_numpy(), "mod": obs[MODALITY_COL].astype(str).to_numpy(),
                           "x": coords[:, 0], "y": coords[:, 1]}).dropna(subset=["pair"])
     centroids = frame[frame["mod"] != MOD_BULK].groupby(["pair", "mod"])[["x", "y"]].mean()
-    segments = []
+    segments: dict[str, list[np.ndarray]] = {}
     for row in frame[frame["mod"] == MOD_BULK].itertuples():
         if row.pair not in centroids.index.get_level_values(0):
             continue
-        for _, target in centroids.loc[row.pair].iterrows():
-            segments.append(np.array([[row.x, row.y], [target["x"], target["y"]]]))
+        for mod, target in centroids.loc[row.pair].iterrows():
+            kind = "pb_bulk" if mod == MOD_PB else f"{mod}_bulk"
+            segments.setdefault(kind, []).append(np.array([[row.x, row.y], [target["x"], target["y"]]]))
     return segments
 
 
@@ -206,13 +222,13 @@ def cell_mean_rows(adata, link_col: str, min_cells: int, columns: list[str]):
 
 
 def link_segments(coords: np.ndarray, obs: pd.DataFrame, key: pd.Series, pairs: pd.Series,
-                  connect_pairs: bool) -> list[np.ndarray]:
-    """Cell mean -> pseudobulk of the same key; with ``connect_pairs`` also bulk -> its
-    pair's pseudobulk centroid (cells -> pb -> bulk when ``key`` is the pair id). ``key``
-    and ``pairs`` hold the link key per row, NaN for none."""
+                  connect_pairs: bool) -> dict[str, list[np.ndarray]]:
+    """``cells_pb``: cell mean -> pseudobulk of the same key; with ``connect_pairs`` also
+    ``pb_bulk``: bulk -> its pair's pseudobulk centroid (cells -> pb -> bulk when ``key`` is
+    the pair id). ``key`` and ``pairs`` hold the link key per row, NaN for none."""
     mod = obs[MODALITY_COL].astype(str).to_numpy()
     xy = pd.DataFrame(coords, columns=["x", "y"], index=obs.index)
-    segments = []
+    segments: dict[str, list[np.ndarray]] = {"cells_pb": [], "pb_bulk": []}
 
     def targets(key: pd.Series, where: np.ndarray) -> pd.DataFrame:
         return xy[where].groupby(key[where].to_numpy()).mean()
@@ -221,12 +237,12 @@ def link_segments(coords: np.ndarray, obs: pd.DataFrame, key: pd.Series, pairs: 
         pb = targets(key, (mod == MOD_PB) & key.notna().to_numpy())
         for name in obs.index[(mod == MOD_CELL_MEAN) & key.notna().to_numpy()]:
             if key[name] in pb.index:
-                segments.append(np.array([xy.loc[name].to_numpy(), pb.loc[key[name]].to_numpy()]))
+                segments["cells_pb"].append(np.array([xy.loc[name].to_numpy(), pb.loc[key[name]].to_numpy()]))
     if connect_pairs:
         pb = targets(pairs, (mod == MOD_PB) & pairs.notna().to_numpy())
         for name in obs.index[(mod == MOD_BULK) & pairs.notna().to_numpy()]:
             if pairs[name] in pb.index:
-                segments.append(np.array([xy.loc[name].to_numpy(), pb.loc[pairs[name]].to_numpy()]))
+                segments["pb_bulk"].append(np.array([xy.loc[name].to_numpy(), pb.loc[pairs[name]].to_numpy()]))
     return segments
 
 
@@ -433,6 +449,22 @@ def collect(layout: ExperimentLayout, model: str, args, filters) -> tuple:
     return combined, hashes
 
 
+def figure_segments(coords: np.ndarray, obs: pd.DataFrame, link: pd.Series, pairs: pd.Series, args):
+    """The link segments of a figure, by kind (see ``link_segments`` / ``pair_segments``)."""
+    if args.pb_cells:                 # each star -> its pseudobulk
+        segments = link_segments(coords, obs, link, pairs, False)
+    elif args.cell_means:
+        segments = link_segments(coords, obs, link, pairs, args.connect_pairs)
+    elif args.connect_pairs:
+        segments = pair_segments(coords, obs, pairs)
+    else:
+        return None
+    counts = {k: len(v) for k, v in segments.items() if v}
+    if counts:
+        print("  links: " + ", ".join(f"{k}={n}" for k, n in counts.items()))
+    return segments
+
+
 def output_suffix(args, tag: str) -> str:
     """``alignment_<part><suffix>``: ``_paired``, ``_pb_cells`` or, with --match-labels,
     ``_<modalities>_matched`` (e.g. ``_bulk-pseudobulk_matched``), then ``_<filter tag>``."""
@@ -468,16 +500,22 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("Error: give --models")
     filters = parse_filter_specs(args.filter)
     tag = filter_tag(filters)
-    suffix = output_suffix(args, tag)
+    suffix = output_suffix(args, tag) + (f"_{args.tag}" if args.tag else "")
     layout = ExperimentLayout.from_root(args.root)
     labels = parse_mapping(args.labels)
+    row_labels = parse_mapping(args.row_labels, "--row-labels")
+    zoom_mods = [m if m == MOD_CELL_MEAN else canonical_modality(m) for m in (args.zoom or [])]
+    if zoom_mods and args.pb_cells:
+        sys.exit("Error: --zoom is for the modality figures, not --pb-cells")
 
     from evaluate._recompute import skip_existing
 
     for model in args.models:
         out_dir = args.out_dir or layout.alignment_dir(model, args.variant)
         stem = out_dir / f"alignment_{args.part}{suffix}"
-        if skip_existing(f"{model}: {stem.name}.png", [stem.with_suffix(".png")], args.recompute):
+        zoom_stem = stem.with_name(stem.name + "_zoom")
+        wanted = [stem.with_suffix(".png")] + ([zoom_stem.with_suffix(".png")] if zoom_mods else [])
+        if skip_existing(f"{model}: {stem.name}.png", wanted, args.recompute):
             continue
         print(f"[{model}] alignment of {args.part}" + (" (pseudobulks with their cells)" if args.pb_cells else ""))
         selection = None
@@ -500,19 +538,15 @@ def main(argv: list[str] | None = None) -> None:
             obs[args.paired_col] = pairs.fillna("unpaired")
             highlight[args.paired_col] = pairs.notna().to_numpy()
             print(f"  {int(pairs.notna().sum())} paired rows across {pairs.nunique()} pairs")
-        if args.pb_cells:                 # each star -> its pseudobulk
-            segments = link_segments(coords, obs, link, pairs, False)
-        elif args.cell_means:
-            segments = link_segments(coords, obs, link, pairs, args.connect_pairs)
-        else:
-            segments = pair_segments(coords, obs, pairs) if args.connect_pairs else None
+        segments = figure_segments(coords, obs, link, pairs, args)
 
         counts = obs[MODALITY_COL].value_counts().to_dict()
         count_text = ", ".join(f"{k}={v}" for k, v in counts.items())
         default = f"{model}: alignment ({args.part}) {count_text}" + (f" [{tag}]" if tag else "")
-        title = format_title(args.title, default, model=model, part=args.part, counts=count_text,
-                             modalities=", ".join(str(k) for k in counts), filter=tag,
-                             variant=args.variant or "")
+        fields = dict(model=model, label=row_labels.get(model, model), part=args.part, filter=tag,
+                      variant=args.variant or "")
+        title = format_title(args.title, default, counts=count_text,
+                             modalities=", ".join(str(k) for k in counts), **fields)
         if args.pb_cells:
             # pair ids would only add a grey panel here; the link column is a category
             highlight = {}
@@ -530,6 +564,29 @@ def main(argv: list[str] | None = None) -> None:
                      fontsize=7, color="#898781", ha="left", va="bottom")
         save_figure(fig, stem.with_suffix(".png"), dpi=args.dpi)
         save_coords(obs, coords, stem.with_suffix(".parquet"))
+        if zoom_mods:
+            keep = obs[MODALITY_COL].astype(str).isin(zoom_mods).to_numpy()
+            n_mods = obs.loc[keep, MODALITY_COL].nunique()
+            if keep.sum() < 5 or n_mods < 2:
+                print(f"  [warn] zoom: {int(keep.sum())} rows of {n_mods} modalities in {zoom_mods}; skipped")
+            else:
+                print(f"  zoom: UMAP refitted on {int(keep.sum())} rows of {zoom_mods}")
+                z_coords = compute_umap(combined.obsm[EMB_KEY][keep], args.n_neighbors, args.min_dist, args.seed)
+                z_obs = obs[keep]
+                z_segments = figure_segments(z_coords, z_obs, link[keep], pairs[keep], args)
+                z_highlight = {k: v[keep] for k, v in highlight.items()}
+                z_counts = z_obs[MODALITY_COL].value_counts().to_dict()
+                z_title = format_title(args.zoom_title or "{title} (UMAP refitted on {zoom})", "",
+                                       counts=", ".join(f"{k}={v}" for k, v in z_counts.items()),
+                                       modalities=", ".join(str(k) for k in z_counts),
+                                       zoom=", ".join(zoom_mods), title=title, **fields)
+                fig = draw_umap_panels(z_coords, z_obs, args.color, modality_col=MODALITY_COL,
+                                       skip_unknown=args.skip_unknown, title=z_title,
+                                       segments=z_segments, highlight=z_highlight, labels=labels,
+                                       max_legend_entries=args.max_legend_entries,
+                                       marker_style="paired" if args.paired_only else None)
+                save_figure(fig, zoom_stem.with_suffix(".png"), dpi=args.dpi)
+                save_coords(z_obs, z_coords, zoom_stem.with_suffix(".parquet"))
         if selection is not None:
             import json
 

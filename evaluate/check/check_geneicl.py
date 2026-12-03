@@ -296,6 +296,29 @@ def check_plot(tmp: Path, layout: ExperimentLayout) -> None:
     check("every plot either drawn or skipped with a reason",
           drawn | set(manifest["skipped"]) == set(plot_benchmark.PLOTS))
     check("plotted numbers saved", (out / "summary.csv").exists() and (out / "per_task.csv").exists())
+    check("CV barplot drawn with its numbers", "cv_barplot" in drawn and (out / "cv_barplot.png").exists()
+          and (out / "cv_folds.csv").exists())
+    folds = pd.read_csv(out / "cv_folds.csv")
+    raw = pd.read_csv(dst / f"{run_probe.OUT_STEM}_regression.csv")
+    per_fold = raw.groupby("fold")["spearman"].mean()
+    got = folds[(folds["row"] == "fake2") & (folds["metric"] == "spearman")].iloc[0]
+    check("CV bar = mean of per-fold suite means, error = their sample SD",
+          np.isclose(got["mean"], per_fold.mean()) and np.isclose(got["sd"], per_fold.std(ddof=1), equal_nan=True)
+          and got["n_folds"] == per_fold.size)
+    summary = pd.read_csv(out / "summary.csv").set_index("row")
+    check("CV bar height matches the summary table",
+          np.isclose(got["mean"], summary.loc["fake2", "reg_spearman"]))
+    check("pooled OOF R2 has no CV bar", "r2_pooled_oof" not in set(folds["metric"]))
+    cv = plot_benchmark.main(root + ["--name", "cv", "--models", "fake2", "fake", "--plots", "cv_barplot",
+                                     "--cv-metrics", "spearman", "auroc"])
+    cv_folds = pd.read_csv(cv / "cv_folds.csv")
+    cv_manifest = json.loads((cv / "manifest.json").read_text(encoding="utf-8"))
+    check("--cv-metrics: only those metrics, in the given order",
+          list(dict.fromkeys(cv_folds["metric"])) == ["spearman", "auroc"]
+          and cv_manifest["cv_metrics"] == ["spearman", "auroc"])
+    check("CV bars follow the --models order", cv_folds["row"].tolist()[:2] == ["fake2", "fake"])
+    check("--cv-metrics: pooled OOF R2 refused", raises(lambda: plot_benchmark.main(
+        root + ["--name", "x", "--plots", "cv_barplot", "--cv-metrics", "r2_pooled_oof"]), SystemExit))
     sub = plot_benchmark.main(root + ["--name", "only_fake2", "--models", "fake2", "--plots", "heatmaps"])
     check("a second comparison on the suite gets its own folder",
           sub == layout.task_plot_dir("geneicl_benchmark", "only_fake2") and (out / "manifest.json").exists())

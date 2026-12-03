@@ -271,6 +271,9 @@ tasks:
           connect_pairs: true
           cell_means: true
           link_col: paired
+          # + alignment_test_paired_zoom: a UMAP refitted on the bulk and pseudobulk rows
+          # alone, which resolves the island the full layout collapses them into
+          zoom: [bulk, pseudobulk]
           title: "{model}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
       # A few curated-tissue pseudobulks per tissue with their own cells and cell means
       # -> alignment_test_pb_cells_<filter>.png; the same pseudobulks for every model.

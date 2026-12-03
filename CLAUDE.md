@@ -824,6 +824,20 @@ plus obs. `plot_alignment` fits ONE UMAP over all modalities and refuses files w
   - With `--connect-pairs`, each bulk point is joined to its pair's pseudobulk, so
     `--link-col paired --paired-only` draws the chain cells mean -> pseudobulk -> bulk
     (`alignment_test_paired.png`).
+  - **Link styles** (`render.LINK_STYLES`; `link_segments` / `pair_segments` return
+    segments by kind): same color, cells mean - pseudobulk solid, pseudobulk - bulk
+    dashed (cells - bulk dotted without `--cell-means`), with a "Links" legend.
+  - **`--zoom MOD ...`** (config `zoom: [bulk, pseudobulk]`, on both leiden_s1 paired
+    steps): a second figure `<stem>_zoom.{png,parquet}` with the same rows of those
+    modalities (`cell_mean` for the stars) and a UMAP **refitted on them alone**. A crop
+    would not help where the full layout collapses bulk and pseudobulk into one island;
+    the refit resolves it, but its coordinates are its own (the title says so).
+    `--zoom-title` sets its title (the `--title` fields for the zoomed rows, plus `{zoom}`
+    and `{title}`).
+  - `--row-labels MODEL=LABEL` fills the `{label}` title field; `--tag NAME` appends
+    `_<NAME>` to the file names so a figure with other settings does not replace an
+    evaluation's own. `compare_models.yaml` task `paired_umaps` uses both (bulk only, sc
+    only, + aggregation InfoNCE, + CDD; files `alignment_test_paired_compare[_zoom]`).
 - **Pseudobulks with their cells** (`plot_alignment --pb-cells`): sample identity at the
   pseudobulk level, the figure counterpart of the integration `pb_cells` edge.
   - **Contents:** `--pb-tissues` tissues (6), each with `--pb-per-tissue` pseudobulks (4)
@@ -1208,7 +1222,14 @@ python -m evaluate.geneicl.plot_benchmark --name main [--models unified_v1 pca] 
   r2, r2_pooled_oof (`heatmaps` = all nine), a task x model grid with the best per task in
   bold and a mean row; `summary_table`, the `compare` summary with the top
   `--highlight-top` per column shaded and the best bold (lowest for the ranks; see
-  "Metric tables"). A metric no row has is skipped and recorded in
+  "Metric tables"); `cv_barplot`, one panel per `compare.METRICS` metric, one bar per row
+  (the suite mean, as in the summary) with an error bar = SD over the CV folds of the
+  per-fold suite value (fold k = mean over the shared tasks of fold k's score;
+  `fold_summary`, numbers in `cv_folds.csv`). `--cv-metrics` (config `cv_metrics:`) picks
+  its panels and their order; the bars follow `--models`, then `--reference`. Pooled OOF
+  R2 and the ranks have no per-fold value and are refused there.
+  `compare_models.yaml` step `geneicl_plot_cv` (name `baselines_vs_alignment_cv`) takes
+  both lists from `definitions` (`geneicl_cv_models`, `geneicl_cv_metrics`). A metric no row has is skipped and recorded in
   the manifest. `--reference` adds GeneICL rows as in `compare`. Each run also writes the
   plotted `per_task.csv` / `summary.csv` and `manifest.json` (`"models"`, so
   `rename_model` rewrites it). Rerunning a name overwrites its figures.

@@ -140,8 +140,25 @@ def check_alignment() -> None:
 
         # each of the 10 pairs has 2 cells: one star per pair, from all loaded cells
         plot_alignment.main(["--root", tmp, "--models", MODEL, "--paired-only", "--per-modality", "sc=5",
-                             "--cell-means", "--link-col", "paired", "--min-cells", "2", "--connect-pairs"])
+                             "--cell-means", "--link-col", "paired", "--min-cells", "2", "--connect-pairs",
+                             "--zoom", "bulk", "pseudobulk"])
         stars = pd.read_parquet(out / "alignment_test_paired.parquet")
+        zoom = pd.read_parquet(out / "alignment_test_paired_zoom.parquet")
+        check("--zoom: own figure, refitted on bulk and pseudobulk rows only",
+              (out / "alignment_test_paired_zoom.png").exists()
+              and set(zoom["modality"]) == {"bulk", "pseudobulk"}
+              and len(zoom) == stars["modality"].isin(["bulk", "pseudobulk"]).sum())
+        plot_alignment.main(["--root", tmp, "--models", MODEL, "--paired-only", "--zoom", "bulk", "pseudobulk",
+                             "--tag", "cmp", "--row-labels", f"{MODEL}=Toy", "--title", "{label}: {counts}",
+                             "--zoom-title", "{label} zoom ({zoom}; {modalities})"])
+        check("--tag: own file names, the untagged figures kept",
+              (out / "alignment_test_paired_cmp.png").exists()
+              and (out / "alignment_test_paired_cmp_zoom.png").exists()
+              and (out / "alignment_test_paired_zoom.png").exists())
+        check("unknown title field refused",
+              raises(lambda: plot_alignment.main(["--root", tmp, "--models", MODEL, "--paired-only",
+                                                  "--zoom", "bulk", "pseudobulk", "--tag", "bad",
+                                                  "--zoom-title", "{nope}"]), (ValueError, SystemExit)))
         check("--cell-means: one mean per pair, computed before the subsample",
               (stars["modality"] == "cell_mean").sum() == 10 and (stars["modality"] == "sc").sum() == 5)
         check("--cell-means: a key with too few cells gets no star",
@@ -177,7 +194,18 @@ def check_alignment() -> None:
             pd.DataFrame({"modality": ["bulk", "pseudobulk", "sc", "bulk"]}),
             pd.Series(["1", "1", "1", np.nan]),
         )
-        check("one segment per bulk point and partner modality", len(segs) == 2)
+        check("one segment per bulk point and partner modality, by kind",
+              {k: len(v) for k, v in segs.items()} == {"pb_bulk": 1, "sc_bulk": 1})
+        obs4 = pd.DataFrame({"modality": ["cell_mean", "pseudobulk", "bulk", "bulk"]}, index=list("abcd"))
+        key4 = pd.Series(["1", "1", "1", np.nan], index=obs4.index)
+        segs = plot_alignment.link_segments(np.arange(8.0).reshape(4, 2), obs4, key4, key4, True)
+        check("link_segments: cells mean -> pseudobulk and pseudobulk -> bulk kept apart",
+              len(segs["cells_pb"]) == 1 and len(segs["pb_bulk"]) == 1)
+        from evaluate.representation.render import draw_umap_panels
+        import matplotlib.pyplot as plt
+        plt.close(draw_umap_panels(np.zeros((4, 2)), obs4, ["modality"], modality_col="modality",
+                                   segments=[np.zeros((2, 2))]))
+        check("a plain list of segments still draws", True)
 
     with tempfile.TemporaryDirectory() as tmp:
         _write_root(Path(tmp), mixed_panels=True)

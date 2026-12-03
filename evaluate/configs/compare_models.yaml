@@ -43,7 +43,7 @@ shared:
 
 default_environment: host
 environments:
-  container:                # bionemo image (only the disabled representation templates)
+  container:                # bionemo image (paired_umaps and the disabled representation templates)
     command: [singularity, run, --nv,
               --pwd, /cluster/work/boeva/rquiles/CancerFoundationFusion,
               --bind, "/cluster/work/boeva/rquiles,/cluster/work/boeva/eheiss,/cluster/work/boeva/bulkFM",
@@ -117,6 +117,17 @@ definitions:
                                    align_paired_mse, align_agg_ctrl, align_agg, align_agg_infonce,
                                    align_dat, align_combo_cdd, align_combo_contrastive, align_combo_dat,
                                    align_combo_cdd_agg2, pca, bulkformer]
+  # GeneICL CV barplot (geneicl.geneicl_plot_cv): the bars, in this order (edit to drop or
+  # reorder models), and the metrics, one panel each, in this order. Metrics available:
+  # auroc, auprc, balanced_accuracy, mcc, f1_macro (classification), spearman, pearson, r2
+  # (regression; r2 is the mean over folds, pooled OOF R2 has no per-fold value).
+  geneicl_cv_models: &geneicl_cv_models [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
+                                         align_ctrl, align_mmd, align_contrastive, align_cdd,
+                                         align_paired, align_paired_mse, align_agg_ctrl, align_agg,
+                                         align_agg_infonce, align_dat, align_combo_cdd,
+                                         align_combo_contrastive, align_combo_dat,
+                                         align_combo_cdd_agg2, pca, bulkformer]
+  geneicl_cv_metrics: &geneicl_cv_metrics [auroc, balanced_accuracy, f1_macro, spearman, r2]
   geneicl_vs_unified: &geneicl_vs_unified [sc_baseline, bulk_baseline, bulk_sc_baseline, unified_baseline,
                                            align_combo_cdd, align_combo_cdd_agg2, pca, bulkformer]
   row_labels: &row_labels
@@ -258,6 +269,18 @@ tasks:
           models: *geneicl_models
           reference: [scfoundation, en]
           formats: [png, pdf]
+      # Every model and baseline as bars with error bars = SD over the 5 CV folds; the
+      # bars follow geneicl_cv_models, the panels geneicl_cv_metrics (both in definitions).
+      # No GeneICL reference rows, so the list alone decides what is plotted.
+      geneicl_plot_cv:
+        script: geneicl_plot
+        environment: geneicl
+        args:
+          name: baselines_vs_alignment_cv
+          models: *geneicl_cv_models
+          plots: [cv_barplot]
+          cv_metrics: *geneicl_cv_metrics
+          formats: [png, pdf]
       # Baselines against the combined unified models only
       geneicl_compare_vs_unified:
         script: geneicl_compare
@@ -293,6 +316,35 @@ tasks:
             foundation: sc_baseline,bulk_baseline,bulk_sc_baseline,unified_baseline,align_ctrl,align_contrastive,align_paired,align_combo_cdd,align_combo_cdd_agg2
           null_control: align_ctrl
           row_labels: *row_labels
+
+  # ---- 4. paired alignment UMAPs of selected models -> representation/_alignment/<model>/ --
+  # The test pairs (cells mean -> pseudobulk -> bulk; solid / dashed links), plus a UMAP
+  # refitted on bulk + pseudobulk alone (zoom) that resolves the island the full layout
+  # collapses them into. From the joint-panel embeddings both evaluations wrote (CPU, a
+  # UMAP per model). Titles: {label} is the model's row label below, {model} its name;
+  # {counts} / {modalities} are each figure's own rows; the zoom title adds {zoom} and
+  # {title}. tag keeps these files apart from the evaluations' own
+  # alignment_test_paired[_zoom].png (-> alignment_test_paired_compare[_zoom].png).
+  paired_umaps:
+    steps:
+      alignment_paired_selected:
+        script: alignment
+        environment: container
+        args:
+          models: [bulk_baseline, sc_baseline, align_agg_infonce, align_cdd]
+          part: test
+          paired_only: true
+          per_modality: ["sc=all", "bulk=all", "pseudobulk=all"]
+          color: [paired]            # shapes give the modality, colour the pair
+          connect_pairs: true
+          cell_means: true
+          link_col: paired
+          zoom: [bulk, pseudobulk]
+          tag: compare
+          row_labels: *row_labels
+          labels: {modality: Modality, paired: Pair}
+          title: "{label}: test pairs, cells mean -> pseudobulk -> bulk ({counts})"
+          zoom_title: "{label}: test pairs, bulk and pseudobulk (UMAP refitted on them; {counts})"
 
   # ---- templates: other figures from existing embeddings (disabled; --only runs them) -----
   # These compute a UMAP (CPU, minutes per model) but embed nothing. Copy a step, set the

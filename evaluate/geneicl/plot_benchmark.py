@@ -18,11 +18,16 @@ Plots (``--plots``; default all):
   selects all of them.
 - ``summary_table``: the ``compare`` summary table, the best value of each metric shaded
   and in bold (lowest for the mean ranks).
+- ``cv_barplot``: one panel per metric, one bar per row = the mean over the shared tasks,
+  error bar = SD over the CV folds of the per-fold suite value (fold k's value is the mean
+  over tasks of fold k's score). ``--cv-metrics`` picks the metrics and their panel order
+  (default: those of ``compare.METRICS``); the bars follow the ``--models`` order, then the
+  ``--reference`` rows. Pooled out-of-fold R2 and the ranks have no per-fold value.
 
 Writes ``results/geneicl_<suite>/_plots/<name>/``, next to the per-model
 ``run_probe`` results: one ``.png`` / ``.pdf`` per plot, the plotted numbers as
-``per_task.csv`` and ``summary.csv``, and ``manifest.json`` (``"models"``, references,
-plots). Rerunning a name overwrites its figures.
+``per_task.csv``, ``summary.csv`` and ``cv_folds.csv``, and ``manifest.json`` (``"models"``,
+references, plots). Rerunning a name overwrites its figures.
 """
 
 from __future__ import annotations
@@ -42,8 +47,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from evaluate._cli import parse_with_config  # noqa: E402
 from evaluate._plot_style import (  # noqa: E402
-    DEFAULT_HIGHLIGHT_TOP, INK, INK_2, MISSING, MUTED, SEQ_RAMP, SURFACE, Col, draw_metric_table,
-    highlight_note, is_best, pyplot, save,
+    DEFAULT_HIGHLIGHT_TOP, HAIRLINE, INK, INK_2, MISSING, MUTED, SEQ_RAMP, SURFACE, Col,
+    draw_metric_table, highlight_note, is_best, pyplot, save, series_colors,
 )
 from evaluate.geneicl import compare as C  # noqa: E402
 from evaluate.geneicl import suite as S  # noqa: E402
@@ -64,7 +69,11 @@ HEATMAP_METRICS: dict[str, tuple[str, str]] = {
 }
 HEATMAP_PLOTS = [f"heatmap_{m}" for m in HEATMAP_METRICS]
 SUMMARY_PLOT = "summary_table"
-PLOTS = [*HEATMAP_PLOTS, SUMMARY_PLOT]
+CV_BARPLOT = "cv_barplot"
+# Metrics with a per-fold value (no pooled OOF R2), the default of --cv-metrics, in order.
+CV_METRICS = [m for tt in ("classification", "regression") for m in HEATMAP_METRICS
+              if HEATMAP_METRICS[m][0] == tt and m != "r2_pooled_oof"]
+PLOTS = [*HEATMAP_PLOTS, SUMMARY_PLOT, CV_BARPLOT]
 PLOT_GROUPS = {"heatmaps": HEATMAP_PLOTS, "all": PLOTS}
 
 # Summary-table columns, grouped by task type; rank columns are lower-is-better.
@@ -101,6 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plots", nargs="*", default=[],
                         help=f"Plots to draw (default: all): {', '.join(PLOTS)}; or the groups "
                              f"{', '.join(PLOT_GROUPS)}")
+    parser.add_argument("--cv-metrics", nargs="+", default=None,
+                        help=f"cv_barplot: the metrics drawn, one panel each, in this order "
+                             f"(default: {' '.join(CV_METRICS)})")
     parser.add_argument("--highlight-top", type=int, default=DEFAULT_HIGHLIGHT_TOP,
                         help="Metric tables: shade the top N values of each column, darker = better (0 = no shading; the best stays bold)")
     parser.add_argument("--formats", nargs="+", default=["png", "pdf"], help="Figure file formats")
@@ -123,6 +135,18 @@ def select_models(requested: list[str], available: list[str]) -> list[str]:
     if unknown:
         sys.exit(f"Error: no GeneICL results for {unknown}; available: {available}")
     return models
+
+
+def select_cv_metrics(requested: list[str] | None) -> list[str]:
+    """The cv_barplot metrics, in the given order (default: every ``CV_METRICS``)."""
+    if not requested:
+        return list(CV_METRICS)
+    metrics = list(dict.fromkeys(requested))
+    unknown = [m for m in metrics if m not in CV_METRICS]
+    if unknown:
+        hint = " (pooled OOF R2 has no per-fold value)" if "r2_pooled_oof" in unknown else ""
+        sys.exit(f"Error: --cv-metrics: unknown {unknown}{hint}; choose from {CV_METRICS}")
+    return metrics
 
 
 def select_plots(requested: list[str]) -> list[str]:
@@ -234,6 +258,115 @@ def plot_summary_table(summary: pd.DataFrame, suite: str, highlight_top: int = D
         highlight_top=highlight_top)
 
 
+def fold_summary(runs: dict[str, dict], table: pd.DataFrame, rows: list[str],
+                 metrics: list[str] | None = None) -> pd.DataFrame:
+    """Per row and metric: mean and SD over the CV folds of the per-fold suite value.
+
+    Fold k's suite value is the mean over the shared tasks (those of ``table``) of fold k's
+    score. ``metrics`` (default every ``CV_METRICS``) sets which metrics and their order. A row
+    whose probe file has no ``fold`` column is left out with a warning.
+    Columns: row, task_type, metric, mean, sd (ddof=1), n_folds, n_tasks.
+    """
+    columns = ["row", "task_type", "metric", "mean", "sd", "n_folds", "n_tasks"]
+    out = []
+    if table.empty:
+        return pd.DataFrame(columns=columns)
+    warned: set[tuple[str, str]] = set()
+    for metric in metrics or CV_METRICS:
+        tt = HEATMAP_METRICS[metric][0]
+        shared = set(table.loc[table["task_type"] == tt, "task_id"])
+        if not shared:
+            continue
+        for row in rows:
+            df = runs[row][tt]
+            if df is None or "fold" not in df.columns:
+                if (row, tt) not in warned:
+                    print(f"  [warn] {row}: no per-fold {tt} scores; left out of {CV_BARPLOT}")
+                    warned.add((row, tt))
+                continue
+            if metric not in df.columns:
+                continue
+            sub = df[df["task_id"].isin(shared)]
+            per_fold = sub.groupby("fold")[metric].mean().dropna()
+            out.append({
+                "row": row, "task_type": tt, "metric": metric,
+                "mean": float(per_fold.mean()) if len(per_fold) else np.nan,
+                "sd": float(per_fold.std(ddof=1)) if len(per_fold) > 1 else np.nan,
+                "n_folds": int(len(per_fold)), "n_tasks": int(sub["task_id"].nunique()),
+            })
+    return pd.DataFrame(out, columns=columns)
+
+
+def plot_cv_barplot(folds: pd.DataFrame, rows: list[str], suite: str, max_width: float = 18.0):
+    """One panel per metric, in the order of ``folds``, bars = ``rows`` in the given order,
+    error bars = SD over folds. Panels wrap to stay within about ``max_width`` inches."""
+    from matplotlib.patches import Patch
+
+    plt = pyplot()
+    metrics = list(dict.fromkeys(folds["metric"]))
+    colors = dict(zip(rows, series_colors(len(rows))))
+    panel_w = max(2.2, 0.3 * len(rows) + 0.8)
+    n_cols = max(1, min(len(metrics), int(max_width // panel_w)))
+    n_lines = -(-len(metrics) // n_cols)
+    fig, axes = plt.subplots(n_lines, n_cols, figsize=(panel_w * n_cols, 3.0 * n_lines + 0.4),
+                             squeeze=False)
+    x = np.arange(len(rows))
+    vertical = len(rows) > 10          # values rotated, else neighbouring numbers merge
+    value_size = 6 if len(rows) <= 8 else 5.5
+    for ax in axes.flat[len(metrics):]:
+        ax.set_visible(False)
+    for ax, metric in zip(axes.flat, metrics):
+        tt, display = HEATMAP_METRICS[metric]
+        sub = folds[folds["metric"] == metric].set_index("row")
+        mean = sub["mean"].reindex(rows).to_numpy(float)
+        sd = sub["sd"].reindex(rows).to_numpy(float)
+        err = np.where(np.isfinite(sd), sd, 0.0)
+        ax.bar(x, np.nan_to_num(mean), width=0.75, color=[colors[r] for r in rows], yerr=err, capsize=2.5,
+               error_kw={"elinewidth": 0.8, "ecolor": INK_2, "capthick": 0.8})
+        finite = np.isfinite(mean)
+        lo = float(np.min(np.r_[(mean - err)[finite], 0.0]))
+        hi = float(np.max(np.r_[(mean + err)[finite], 0.0]))
+        ymin, ymax = (0.0, 1.0) if lo >= 0 and hi <= 1 else (min(lo, 0.0), hi)
+        pad = (0.22 if vertical else 0.12) * ((ymax - ymin) or 1.0)
+        ax.set_ylim(ymin - (pad if ymin < 0 else 0), ymax + pad)
+        if (ymin, ymax) == (0.0, 1.0):    # bounded: no tick in the padding above 1
+            ax.set_yticks(np.linspace(0, 1, 6))
+        best = is_best(mean, "max")
+        for k, (m, e) in enumerate(zip(mean, err)):
+            if not np.isfinite(m):
+                ax.text(x[k], 0, "n/a", ha="center", va="bottom", fontsize=value_size, color=MUTED,
+                        rotation=90 if vertical else 0)
+                continue
+            up = m >= 0
+            ax.text(x[k], m + e if up else m - e, f" {m:.2f} " if vertical else f"{m:.2f}", ha="center",
+                    va="bottom" if up else "top", fontsize=value_size, color=INK,
+                    rotation=90 if vertical else 0, fontweight="bold" if best[k] else "normal")
+        ax.axhline(0, color=HAIRLINE, linewidth=0.8)
+        ax.set_xticks([])
+        n_tasks = int(sub["n_tasks"].max())
+        ax.set_title(f"{display}\n{tt}, {n_tasks} tasks", fontsize=9, color=INK)
+        ax.tick_params(labelsize=7, length=2)
+        ax.grid(axis="y", color=HAIRLINE, linewidth=0.5)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+
+    n_leg = max(1, min(len(rows), int(panel_w * n_cols // 2.6)))
+    leg_lines = -(-len(rows) // n_leg)
+    bottom = 0.02 + 0.22 * leg_lines / fig.get_figheight()
+    fig.legend(handles=[Patch(facecolor=colors[r], label=_label(r)) for r in rows], loc="lower center",
+               ncol=n_leg, fontsize=7.5, frameon=False, bbox_to_anchor=(0.5, 0.0))
+    n_folds = sorted(set(folds["n_folds"].astype(int)))
+    folds_txt = str(n_folds[0]) if len(n_folds) == 1 else f"{n_folds[0]}-{n_folds[-1]}"
+    fig.suptitle(f"GeneICL {suite}: mean over the tasks every row scored, error bars = SD over "
+                 f"{folds_txt} CV folds", fontsize=10, color=INK, x=0.01, ha="left")
+    fig.text(0.01, -0.01, "Fold k's value is the mean over tasks of fold k's score. Bold: best mean "
+             "per metric. Pooled out-of-fold R² and the ranks have no per-fold value.",
+             fontsize=7, color=MUTED, ha="left", va="top")
+    fig.tight_layout(rect=(0, bottom, 1, 0.96))
+    return fig
+
+
 # ---- main -------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> Path | None:
@@ -257,6 +390,7 @@ def main(argv: list[str] | None = None) -> Path | None:
         sys.exit(f"Error: --name: {exc}")
     models = select_models(args.models, available)
     plots = select_plots(args.plots)
+    cv_metrics = select_cv_metrics(args.cv_metrics)
 
     runs, references = C.load_runs(layout, args.suite, models, args.reference,
                                    args.geneicl_repo, args.geneicl_results)
@@ -269,6 +403,9 @@ def main(argv: list[str] | None = None) -> Path | None:
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / "per_task.csv", index=False)
     summary.to_csv(out_dir / "summary.csv", index=False)
+    folds = fold_summary(runs, table, rows, cv_metrics) if CV_BARPLOT in plots else None
+    if folds is not None:
+        folds.to_csv(out_dir / "cv_folds.csv", index=False)
     print(f"plotting {rows} -> {out_dir}")
 
     written: dict[str, list[str]] = {}
@@ -279,6 +416,13 @@ def main(argv: list[str] | None = None) -> Path | None:
                 skipped[plot] = "no shared tasks"
                 continue
             fig = plot_summary_table(summary, args.suite, args.highlight_top)
+        elif plot == CV_BARPLOT:
+            plotted = [r for r in rows if folds is not None and (folds["row"] == r).any()]
+            if not plotted:
+                skipped[plot] = "no per-fold scores on the shared tasks"
+                print(f"  [skip] {plot}: no per-fold scores on the shared tasks")
+                continue
+            fig = plot_cv_barplot(folds, plotted, args.suite)
         else:
             metric = plot[len("heatmap_"):]
             mat = heatmap_matrix(table, metric, rows)
@@ -294,6 +438,7 @@ def main(argv: list[str] | None = None) -> Path | None:
         "models": models, "references": references,
         "plots": written, "skipped": skipped, "n_tasks_dropped": dropped,
         "highlight_top": args.highlight_top,
+        **({"cv_metrics": list(dict.fromkeys(folds["metric"]))} if CV_BARPLOT in written else {}),
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     print(f"wrote {out_dir}")
