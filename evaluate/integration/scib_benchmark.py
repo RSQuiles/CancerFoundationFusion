@@ -128,6 +128,31 @@ def metric_flags(args) -> tuple[dict, dict | None]:
     return bio, batch
 
 
+# The get_results(clean_names=True) columns of each --skip-metrics metric.
+METRIC_COLUMNS = {
+    "isolated_labels": ["Isolated labels"], "silhouette_label": ["Silhouette label"], "clisi": ["cLISI"],
+    "nmi_ari_kmeans": ["KMeans NMI", "KMeans ARI"], "bras": ["BRAS"], "ilisi": ["iLISI"],
+    "graph_connectivity": ["Graph connectivity"],
+}
+
+
+def metric_set_changes(stored: pd.DataFrame, args) -> list[str]:
+    """Skippable metrics whose presence in a stored ``scib.csv`` differs from this run's
+    settings (``metric_flags``). Read from the table itself, not from meta.json, which is
+    written before the Benchmarker runs and so can describe a run that never finished."""
+    bio, batch = metric_flags(args)
+    flags = {**bio, **(batch or {})}
+    changed = []
+    for name, (_, key) in SKIPPABLE_METRICS.items():
+        if key not in flags:  # a batch metric with --bio-only
+            continue
+        has = all(c in stored.columns for c in METRIC_COLUMNS[name])
+        if has != bool(flags[key]):
+            changed.append(f"{name}: {'stored' if has else 'not stored'}, "
+                           f"{'computed' if flags[key] else 'skipped'} now")
+    return changed
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="scIB integration benchmark across modalities.")
     parser.add_argument("--root", type=Path, default=None, help="Experiments root")
@@ -445,7 +470,7 @@ def main(argv: list[str] | None = None) -> Path:
             check_aggregates(stored)
         except ValueError as exc:
             sys.exit(f"Error: {exc}; rerun with --recompute")
-        changed = selection_changes(out_dir / "meta.json", args, modalities)
+        changed = selection_changes(out_dir / "meta.json", args, modalities) + metric_set_changes(stored, args)
         if changed:
             # Other rows (e.g. matching switched on): stored metrics are not comparable.
             print(f"[compute] every row: the stored scib.csv used another row selection or metric set ({changed}); "
