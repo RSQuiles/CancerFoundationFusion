@@ -44,9 +44,11 @@ from experiments.layout import ExperimentLayout, canonical_modality  # noqa: E40
 from utils.sampling import filter_tag, parse_filter_specs  # noqa: E402
 from evaluate.io import EMB_KEY, load_embedding, load_external  # noqa: E402
 from evaluate.modalities import DISPLAY_NAMES  # noqa: E402
-from evaluate.representation.plot_umap import prepare  # noqa: E402
+from evaluate.representation.plot_umap import legend_dir, legend_name, prepare, write_legends  # noqa: E402
 from utils.sampling import STRATIFY_MODES  # noqa: E402
-from evaluate.representation.render import draw_umap_panels, save_coords, save_figure  # noqa: E402
+from evaluate.representation.render import (  # noqa: E402
+    ColorOptions, add_color_args, draw_umap_panels, palettes_dir_for, save_coords, save_figure,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -96,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "(e.g. tissue_general=Tissue); a mapping in --config")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--dpi", type=int, default=200)
+    add_color_args(parser)
     from evaluate._recompute import add_recompute_arg
 
     add_recompute_arg(parser)
@@ -171,7 +174,8 @@ def pca_coords(adata, components: list[int], precomputed: bool, variance_ratio=N
 
 
 def plot_one(adata, out_stem: Path, title: str, args, labels: dict[str, str],
-             precomputed: bool, variance_ratio=None) -> None:
+             precomputed: bool, variance_ratio=None, colors: ColorOptions | None = None,
+             model: str | None = None) -> None:
     if adata.n_obs < 3:
         print(f"  [skip] {title}: only {adata.n_obs} rows")
         return
@@ -179,13 +183,18 @@ def plot_one(adata, out_stem: Path, title: str, args, labels: dict[str, str],
     if not finite.all():
         print(f"  [warn] {int((~finite).sum())} rows with non-finite values left out")
         adata = adata[finite].copy()
+    if colors is not None and colors.legend_only:
+        colors.collector.add(adata.obs, model)
+        return
     coords, ratios = pca_coords(adata, args.components, precomputed, variance_ratio)
     axis_labels = tuple(f"PC{c}" + (f" ({r:.1%})" if ratios else "")
                         for c, r in zip(args.components, ratios or [None, None]))
     modality_col = "modality" if "modality" in adata.obs.columns else None
     fig = draw_umap_panels(coords, adata.obs, args.color, modality_col=modality_col,
                            skip_unknown=args.skip_unknown, title=title, labels=labels,
-                           axis_labels=axis_labels, max_legend_entries=args.max_legend_entries)
+                           axis_labels=axis_labels, max_legend_entries=args.max_legend_entries,
+                           registry=colors.registry if colors else None,
+                           show_legend=colors.show_legend if colors else True)
     save_figure(fig, out_stem.with_suffix(".png"), dpi=args.dpi)
     save_coords(adata.obs, coords, out_stem.with_suffix(".parquet"),
                 columns=tuple(f"pc{c}" for c in args.components))
@@ -210,6 +219,9 @@ def main(argv: list[str] | None = None) -> None:
                                            f"_pc{args.components[0]}-{args.components[1]}")
     labels = parse_mapping(args.labels)
     row_labels = row_labels_or_exit(args, args.models or None)
+    layout = ExperimentLayout.from_root(args.root)
+    colors = ColorOptions(args, palettes_dir_for(layout))
+    suffix += colors.suffix
 
     if args.input is not None:
         precomputed = is_precomputed(args.already_pca, None)
@@ -221,19 +233,24 @@ def main(argv: list[str] | None = None) -> None:
                              model=args.input.stem, label=display_name(args.input.stem, row_labels), modality="", modality_name="", part="",
                              filter=tag, pcs=pcs, variant="")
         print(f"[{args.input.name}] " + ("precomputed PCs" if precomputed else "fitting PCA"))
-        plot_one(prepare(adata, filters, args, args.input.name), stem, title, args, labels, precomputed, ratio)
+        plot_one(prepare(adata, filters, args, args.input.name), stem, title, args, labels, precomputed, ratio,
+                 colors, args.input.stem)
+        if colors.legend_only:
+            name = args.legend_name or legend_name("pca", args.input.stem, "", tag)
+            write_legends(colors, out_dir / f"legend_{name}", args, labels, script="pca", name=name,
+                          input=str(args.input))
         return
 
     if not args.models:
         sys.exit("Error: give --models (or --input)")
-    layout = ExperimentLayout.from_root(args.root)
     label = canonical_modality(args.modality)
     from evaluate._recompute import skip_existing
 
     for model in args.models:
         out_dir = args.out_dir or layout.representation_dir(model, args.variant)
         stem = out_dir / f"pca_{label}_{args.part}{suffix}"
-        if skip_existing(f"{model}: {stem.name}.png", [stem.with_suffix(".png")], args.recompute):
+        if not colors.legend_only and skip_existing(f"{model}: {stem.name}.png", [stem.with_suffix(".png")],
+                                                    args.recompute):
             continue
         precomputed = is_precomputed(args.already_pca, model)
         print(f"[{model}] {label} {args.part}: " + ("precomputed PCs" if precomputed else "fitting PCA"))
@@ -243,7 +260,11 @@ def main(argv: list[str] | None = None) -> None:
                              model=model, label=shown, modality=label, modality_name=DISPLAY_NAMES.get(label, label),
                              part=args.part, filter=tag, pcs=pcs, variant=args.variant or "")
         plot_one(prepare(adata, filters, args, f"{model}/{label}_{args.part}"), stem, title, args, labels,
-                 precomputed)
+                 precomputed, colors=colors, model=model)
+    if colors.legend_only:
+        name = args.legend_name or legend_name("pca", label, args.part, tag)
+        write_legends(colors, legend_dir(layout, name), args, labels, script="pca", name=name,
+                      modality=label, part=args.part, variant=args.variant)
 
 
 if __name__ == "__main__":

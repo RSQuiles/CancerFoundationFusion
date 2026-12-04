@@ -185,6 +185,7 @@ embeddings/<model>/{sc,bulk,pseudobulk}_{test,train_subset}.h5ad + embed.json
 embeddings/<model>/<variant>/...                       the same, embedded differently (e.g. own_panel)
 embeddings/<model>/geneicl_<suite>/<dataset>.npz + embed.json   GeneICL benchmark inputs
 results/representation/<model>/[<variant>/], results/representation/_alignment/<model>/[<variant>/]
+results/representation/_palettes/<column>.json, _legends/<name>/   joint category colors; legend-only figures
 results/reconstruction/<model>/<plan>[_mvc]/                     one model's run on a mask plan
 results/reconstruction/_compare/<plan>/<name>/, _plots/<plan>/<name>/   comparison tables / figures (+ manifest.json)
 results/geneicl_<suite>/<model>/, _compare/<name>/, _plots/<name>/      (e.g. geneicl_benchmark/)
@@ -914,6 +915,12 @@ plus obs. `plot_alignment` fits ONE UMAP over all modalities and refuses files w
   - Colored by modality: single cell blue, bulk red, pseudobulk green
     (`MODALITY_COLORS`). Other panels keep the shapes, and a gray shape legend explains
     them.
+  - Draw order: single cells, then pseudobulk, then bulk, cell means on top
+    (`DRAW_ORDER`). `plot_alignment --draw-order bulk pseudobulk` (config `draw_order:`;
+    `render.resolve_draw_order`) reorders the listed modalities within their slots, here
+    putting pseudobulk over bulk. File names do not change, so combine it with `--tag`.
+    `evaluate/configs/poster_evaluation.yaml` uses it (six models, all-row and matched
+    alignment UMAPs tagged `poster*`, scIB runs `poster_<set>`, from embeddings on disk).
   - `plot_alignment --paired-only` colors by pair only, unless `--color` is given. It uses
     `PAIRED_STYLE`: bulk and pseudobulk larger than the cells, with a bold black edge
     (`draw_umap_panels(marker_style=...)` sets the table explicitly).
@@ -921,10 +928,46 @@ plus obs. `plot_alignment` fits ONE UMAP over all modalities and refuses files w
   panel always gets its legend, however many categories it has (single-cell
   `tissue_general` has more than 60, which used to drop it). The legend wraps every 30
   entries and sits in its own column, sized to it, so it never runs into the next panel.
-  Past 54 categories the extra colors are evenly spaced hues, so colors are never reused.
   `--max-legend-entries N` (`max_legend_entries:`) lists the N most frequent categories
   plus a "+K more" line. A numeric column with more than 20 values gets a color bar and
   a `[note]` in the log instead (e.g. tissue stored as codes).
+- **Joint colors** (`render.PaletteRegistry`, `--palette joint`, the default of
+  `plot_umap`, `plot_pca`, `plot_alignment`): a category has the same color in every
+  figure, model, run and config.
+  - **Storage:** one append-only file per obs column,
+    `results/representation/_palettes/<column>.json` (`ExperimentLayout.palettes_dir`). A
+    new category takes the next free color of a fixed sequence (`palette_color`: 54 tab20 /
+    tab20b / tab20c colors, dark shades first, then stable per-index hues), so stored colors
+    never change. Writes are atomic under a `.lock` file, so parallel jobs keep each other's
+    entries.
+  - **Order:** the first figure that meets a category stores it (new ones in natural
+    order). `python -m evaluate.representation.palette seed --column C --h5ad ...` registers
+    every category of some files first; `palette show` prints the colors and writes a
+    swatch `_palettes/<column>.png`. Deleting a json starts that column over.
+  - **Exceptions:** unknown labels are never stored (mid grey when drawn, faded grey when
+    skipped); the modality column keeps `MODALITY_COLORS`; numeric columns keep viridis.
+    `--palette-file YAML` (`{column: {category: color}}`) pins colors, wins over the
+    stored ones and is never written. `--palette local` gives the per-figure colors of
+    before (each figure numbers its own categories).
+  - Without the experiments root on the machine (`--input` on a laptop) the colors are
+    joint within the call only, with a note.
+- **Figures combined from several panels** (`render.add_color_args`, the same three
+  scripts):
+  - `--no-legend` (`no_legend: true`): no category legend, colour bar, modality inset or
+    links legend, and no legend column. Files get `_nolegend`
+    (`umap_bulk_test_nolegend.png`), so they never replace the legend version.
+  - `--legend-only` (`legend_only: true`; refused with `--no-legend`): no UMAP or PCA is
+    fitted. The call loads and selects the rows exactly as for the figure (filters,
+    subsample, alignment modes, pair highlighting) for every listed model, and draws one
+    wide legend per `--color` key of their union, in several rows (`--legend-columns N`,
+    default up to 6; entries read left to right). When the rows hold several modalities, a
+    second row gives the marker shapes.
+  - **Output:** `results/representation/_legends/<name>/legend_<key>.{png,pdf}` plus
+    `manifest.json` (`"models"`, so `rename_model` rewrites it; the keys and categories
+    drawn). `--legend-name` (default `umap_<modality>_<part>[_<filter>]`, `pca_...`,
+    `alignment_<part><mode>[_<filter>][_<tag>]`); with `--input`, next to the output.
+  - `compare_models.yaml` has the disabled template pair `umap_bulk_pb_selected_nolegend`
+    / `umap_bulk_pb_selected_legend`.
 
 **Config files** (`evaluate/_cli.py`, shared by every evaluate script): top-level keys are
 shared, and a block named after the script's section applies to that script only
@@ -1668,6 +1711,7 @@ evaluate/                     # NEW, works on the experiments root
 ├── modalities.py             # sc / pseudobulk / bulk labels and display names
 ├── representation/
 │   ├── render.py             # compute_umap, palettes, modality markers, panel drawing
+│   ├── palette.py            # show / seed the joint category colors (_palettes/<column>.json)
 │   ├── plot_umap.py          # per-model UMAP of one modality
 │   ├── plot_pca.py           # per-model PCA of one modality (fitted, or --already-pca)
 │   ├── plot_alignment.py     # joint UMAP of the three modalities

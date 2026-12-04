@@ -375,9 +375,23 @@ tasks:
         script: umap
         environment: container
         foreach: {modality: [bulk, pseudobulk]}
-        args:
+        args: &umap_selected_args
           models: [unified_baseline, align_ctrl, align_contrastive, align_paired]
           variant: own_panel
           subsample: 20000
           color: [tissue_general]
           title: "{label}: {modality_name} ({part})"
+      # For a multi-UMAP figure: the same panels without legends (umap_<mod>_test_nolegend.png)
+      # plus ONE legend of all their rows, in several rows (results/representation/_legends/
+      # umap_<mod>_test/legend_tissue_general.{png,pdf}). Colors are the joint ones
+      # (results/representation/_palettes/), so every panel matches the legend.
+      umap_bulk_pb_selected_nolegend:
+        script: umap
+        environment: container
+        foreach: {modality: [bulk, pseudobulk]}
+        args: {<<: *umap_selected_args, no_legend: true}
+      umap_bulk_pb_selected_legend:   # no UMAP computed: reads the rows, draws the legend
+        script: umap
+        environment: container
+        foreach: {modality: [bulk, pseudobulk]}
+        args: {<<: *umap_selected_args, legend_only: true, legend_columns: 6}

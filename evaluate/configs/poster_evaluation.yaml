@@ -1,0 +1,133 @@
+# Poster figures: alignment UMAPs and scIB tables for six models, from embeddings already
+# on disk (nothing is embedded here).
+#   sc_baseline, bulk_baseline, unified_baseline   embedded by leiden_s1_baselines_evaluation.yaml
+#   align_agg_infonce, align_cdd, align_combo_cdd  embedded by leiden_s1_alignment_evaluation.yaml
+# Both configs embed the joint-panel test files with the same settings, so every model has
+# the same rows (scIB keeps only the rows every model embedded).
+#
+#   CONFIG=evaluate/configs/poster_evaluation.yaml sbatch evaluate/run_evaluation.sh
+#   python -m evaluate.run_evaluation --config evaluate/configs/poster_evaluation.yaml --list
+#
+# Figures go to results/representation/_alignment/<model>/ with the suffix _poster (or
+# _poster_all, _poster_bulk_pb), so the evaluations' own figures are never replaced.
+# Pseudobulk is drawn over bulk in every figure (draw_order; the default draws bulk last).
+# Three views per model, to show the matched figures next to the full data:
+#   alignment_all       every test row of every modality
+#   alignment_bulk_pb   bulk and pseudobulk only, every row
+#   alignment_matched   curated tissues, per tissue the same count from every modality
+#                       (the rows the scIB tables below score)
+
+project_root: /cluster/work/boeva/rquiles/CancerFoundationFusion
+
+shared:
+  root: /cluster/work/boeva/rquiles/unifiedFM_experiments
+  # false: a figure or scIB row already present is skipped, so a rerun after a failure
+  # only does what is missing. Set true (or --recompute) to redraw everything.
+  recompute: false
+
+default_environment: container
+environments:
+  container:                # bionemo image (the UMAP steps)
+    command: [singularity, run, --nv,
+              --pwd, /cluster/work/boeva/rquiles/CancerFoundationFusion,
+              --bind, "/cluster/work/boeva/rquiles,/cluster/work/boeva/eheiss,/cluster/work/boeva/bulkFM",
+              /cluster/customapps/biomed/boeva/rquiles/bionemo-framework_v1.sif,
+              python, -u]
+  host: {}                  # the env run_evaluation.sh activated (bulkFM: scib_metrics)
+
+definitions:
+  row_labels: &row_labels evaluate/configs/model_labels.yaml
+  models: &models [sc_baseline, bulk_baseline, unified_baseline, align_agg_infonce, align_cdd,
+                   align_combo_cdd]
+  curated: &curated ["tissue_label_source=cellxgene,archs4"]
+
+tasks:
+  # ---- 1. alignment UMAPs (CPU) --------------------------------------------------------
+  representation:
+    shared:
+      part: test
+      skip_unknown: true
+      labels: {tissue_general: Tissue, modality: Modality, paired: Pair}
+      row_labels: *row_labels
+      draw_order: [bulk, pseudobulk]   # pseudobulk over bulk (sc under both, cell means on top)
+      seed: 0
+    steps:
+      # Every row of the embedding files: sc ~30000, bulk and pseudobulk complete.
+      alignment_all:
+        script: alignment
+        args:
+          models: *models
+          modalities: [sc, pseudobulk, bulk]
+          per_modality: ["sc=all", "bulk=all", "pseudobulk=all"]
+          color: [modality, tissue_general]
+          tag: poster_all
+          title: "{label}: all test rows ({counts})"
+      # Bulk and pseudobulk only, every row (the full-data view of the matched bulk-pb figure).
+      alignment_bulk_pb:
+        script: alignment
+        args:
+          models: *models
+          modalities: [bulk, pseudobulk]
+          per_modality: ["bulk=all", "pseudobulk=all"]
+          color: [modality, tissue_general]
+          tag: poster_bulk_pb
+          title: "{label}: bulk and pseudobulk, all test rows ({counts})"
+      # Matched per tissue, as in the leiden_s1 evaluations (same filter, seed and modality
+      # orders, so the same rows as the scIB runs below).
+      alignment_matched:
+        script: alignment
+        foreach:
+          modalities: [[bulk, pseudobulk], [sc, pseudobulk], [sc, bulk], [sc, pseudobulk, bulk]]
+        args:
+          models: *models
+          match_labels: true
+          filter: *curated
+          color: [modality, tissue_general]
+          tag: poster
+          title: "{label}: {modalities}, matched per tissue ({counts})"
+
+  # ---- 2. scIB (bulkFM env) --------------------------------------------------------------
+  # One run per modality set over the six models -> results/scib_benchmark/poster_<set>/.
+  # Matched per tissue and on the tissues every modality has, as the leiden_s1 runs.
+  # pca_leiden_s1 is the pre-integrated reference for the PCR comparison only (not a row;
+  # add it to models to show it as the unintegrated baseline).
+  integration:
+    shared:
+      part: test
+      label_key: tissue_general
+      filter: *curated
+      n_jobs: 1
+      row_labels: *row_labels
+    steps:
+      scib_bulk_pb:
+        environment: host
+        script: scib
+        args: &scib
+          name: poster_bulk_pb
+          models: *models
+          pre_integrated: pca_leiden_s1
+          modalities: [bulk, pseudobulk]
+          batch_key: modality
+          shared_labels: true
+          match_labels: true
+      scib_sc_pb:
+        environment: host
+        script: scib
+        args:
+          <<: *scib
+          name: poster_sc_pb
+          modalities: [sc, pseudobulk]
+      scib_sc_bulk:
+        environment: host
+        script: scib
+        args:
+          <<: *scib
+          name: poster_sc_bulk
+          modalities: [sc, bulk]
+      scib_all:
+        environment: host
+        script: scib
+        args:
+          <<: *scib
+          name: poster_all
+          modalities: [sc, pseudobulk, bulk]

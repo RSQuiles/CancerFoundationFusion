@@ -65,7 +65,11 @@ from utils.sampling import filter_mask, filter_tag, parse_filter_specs, parse_la
 from evaluate.io import EMB_KEY, load_embedding, panel_hashes  # noqa: E402
 from evaluate.modalities import MOD_BULK, MOD_CELL_MEAN, MOD_PB, MOD_SC, MODALITIES, PAIRED_COL  # noqa: E402
 from utils.sampling import describe_match, link_keys, match_label_rows  # noqa: E402
-from evaluate.representation.render import compute_umap, draw_umap_panels, save_coords, save_figure  # noqa: E402
+from evaluate.representation.render import (  # noqa: E402
+    ColorOptions, add_color_args, compute_umap, draw_umap_panels, palettes_dir_for, resolve_draw_order,
+    save_coords, save_figure,
+)
+from evaluate.representation.plot_umap import legend_dir, write_legends  # noqa: E402
 
 MODALITY_COL = "modality"
 
@@ -190,6 +194,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--labels", nargs="*", default=None, metavar="COL=LABEL",
                         help="Readable names for obs columns in panel and legend titles "
                              "(e.g. tissue_general=Tissue); a mapping in --config")
+    parser.add_argument("--draw-order", nargs="+", default=None, metavar="MOD",
+                        help="Draw these modalities in this order, the last on top (e.g. bulk pseudobulk "
+                             "puts pseudobulk over bulk); the others keep their place in the default "
+                             "order sc, pseudobulk, bulk, cell_mean. The file names do not change, so "
+                             "use --tag next to an evaluation's own figures")
     parser.add_argument("--allow-mixed-panels", action="store_true",
                         help="Plot even when the files were embedded with different gene panels")
     parser.add_argument("--out-dir", type=Path, default=None)
@@ -197,6 +206,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-dist", type=float, default=0.5)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--dpi", type=int, default=200)
+    add_color_args(parser)
     from evaluate._recompute import add_recompute_arg
 
     add_recompute_arg(parser)
@@ -531,10 +541,17 @@ def main(argv: list[str] | None = None) -> None:
                       else ["modality", "tissue_general", args.paired_col])
     if not args.models:
         sys.exit("Error: give --models")
+    try:
+        draw_order = resolve_draw_order(args.draw_order)
+    except ValueError as exc:
+        sys.exit(f"Error: --draw-order: {exc}")
+    if args.draw_order:
+        print(f"[draw order] {' < '.join(draw_order)} (last on top)")
     filters = parse_filter_specs(args.filter)
     tag = filter_tag(filters)
-    suffix = output_suffix(args, tag) + (f"_{args.tag}" if args.tag else "")
     layout = ExperimentLayout.from_root(args.root)
+    colors = ColorOptions(args, palettes_dir_for(layout), MODALITY_COL)
+    suffix = output_suffix(args, tag) + (f"_{args.tag}" if args.tag else "") + colors.suffix
     labels = parse_mapping(args.labels)
     row_labels = row_labels_or_exit(args, args.models)
     zoom_mods = [m if m == MOD_CELL_MEAN else canonical_modality(m) for m in (args.zoom or [])]
@@ -553,7 +570,7 @@ def main(argv: list[str] | None = None) -> None:
         stem = out_dir / f"alignment_{args.part}{suffix}"
         zoom_stems = {m: stem.with_name(stem.name + ZOOM_SUFFIX[m]) for m in zoom_modes}
         wanted = [stem.with_suffix(".png")] + [z.with_suffix(".png") for z in zoom_stems.values()]
-        if skip_existing(f"{model}: {stem.name}.png", wanted, args.recompute):
+        if not colors.legend_only and skip_existing(f"{model}: {stem.name}.png", wanted, args.recompute):
             continue
         print(f"[{model}] alignment of {args.part}" + (" (pseudobulks with their cells)" if args.pb_cells else ""))
         selection = None
@@ -561,8 +578,6 @@ def main(argv: list[str] | None = None) -> None:
             combined, _, selection = collect_pb_cells(layout, model, args, filters)
         else:
             combined, _ = collect(layout, model, args, filters)
-        coords = compute_umap(combined.obsm[EMB_KEY], args.n_neighbors, args.min_dist, args.seed)
-
         obs = combined.obs.copy()
         pairs = pair_ids(obs, args.paired_col)
         if args.link_col == args.paired_col:
@@ -576,6 +591,15 @@ def main(argv: list[str] | None = None) -> None:
             obs[args.paired_col] = pairs.fillna("unpaired")
             highlight[args.paired_col] = pairs.notna().to_numpy()
             print(f"  {int(pairs.notna().sum())} paired rows across {pairs.nunique()} pairs")
+        if args.pb_cells:
+            # pair ids would only add a grey panel here; the link column is a category
+            highlight = {}
+            if args.link_col in obs.columns:
+                obs[args.link_col] = link.astype(object).to_numpy()
+        if colors.legend_only:
+            colors.collector.add(obs, model, highlight)
+            continue
+        coords = compute_umap(combined.obsm[EMB_KEY], args.n_neighbors, args.min_dist, args.seed)
         segments = figure_segments(coords, obs, link, pairs, args)
 
         counts = obs[MODALITY_COL].value_counts().to_dict()
@@ -586,17 +610,14 @@ def main(argv: list[str] | None = None) -> None:
                       variant=args.variant or "")
         title = format_title(args.title, default, counts=count_text,
                              modalities=", ".join(str(k) for k in counts), **fields)
-        if args.pb_cells:
-            # pair ids would only add a grey panel here; the link column is a category
-            highlight = {}
-            if args.link_col in obs.columns:
-                obs[args.link_col] = link.astype(object).to_numpy()
         fig = draw_umap_panels(coords, obs, args.color, modality_col=MODALITY_COL,
                                skip_unknown=args.skip_unknown, title=title,
                                segments=segments, highlight=highlight, labels=labels,
                                max_legend_entries=args.max_legend_entries,
-                               marker_style="paired" if (args.paired_only or args.pb_cells) else None)
-        if args.pb_cells:
+                               marker_style="paired" if (args.paired_only or args.pb_cells) else None,
+                               registry=colors.registry, show_legend=colors.show_legend,
+                               draw_order=draw_order)
+        if args.pb_cells and colors.show_legend:
             fig.text(0.01, 0.005, "Triangles: pseudobulks; dots: a sample of their own cells "
                      f"(at most {args.cells_per_pb}); stars: the mean of ALL their cells in the file "
                      "(as integration.py's pb_cells edge), joined to their pseudobulk.",
@@ -629,7 +650,9 @@ def main(argv: list[str] | None = None) -> None:
                                        skip_unknown=args.skip_unknown, title=z_title,
                                        segments=z_segments, highlight=z_highlight, labels=labels,
                                        max_legend_entries=args.max_legend_entries,
-                                       marker_style="paired" if args.paired_only else None)
+                                       marker_style="paired" if args.paired_only else None,
+                                       registry=colors.registry, show_legend=colors.show_legend,
+                               draw_order=draw_order)
                 save_figure(fig, z_stem.with_suffix(".png"), dpi=args.dpi)
                 save_coords(z_obs, z_coords, z_stem.with_suffix(".parquet"))
         if selection is not None:
@@ -641,6 +664,13 @@ def main(argv: list[str] | None = None) -> None:
                 "cells_per_pb": args.cells_per_pb, "pb_min_cells": args.pb_min_cells,
                 "filter": args.filter, **selection}, indent=2), encoding="utf-8")
             print(f"  selection -> {stem.with_suffix('.selection.json')}")
+    if colors.legend_only:
+        name = args.legend_name or f"alignment_{args.part}{output_suffix(args, tag)}" + (
+            f"_{args.tag}" if args.tag else "")
+        write_legends(colors, legend_dir(layout, name), args, labels,
+                      marker_style="paired" if (args.paired_only or args.pb_cells) else None,
+                      script="alignment", name=name, part=args.part, variant=args.variant,
+                      modalities=[canonical_modality(m) for m in args.modalities])
 
 
 if __name__ == "__main__":

@@ -434,7 +434,153 @@ def check_pca() -> None:
         check("pca: config section applied (already_pca list)", meta["precomputed"])
 
 
+def check_colors_legends() -> None:
+    """Joint palette registry, --no-legend and --legend-only."""
+    print("\n-- joint colors and legends --")
+    from matplotlib.legend import Legend
+
+    from evaluate.representation import palette, render
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pdir = Path(tmp) / "pal"
+        reg = render.PaletteRegistry(pdir)
+        first = reg.colors("tissue_general", ["lung", "breast"])
+        second = render.PaletteRegistry(pdir).colors("tissue_general", ["colon", "breast", "lung", "unknown"])
+        check("a category keeps its color across calls and category sets",
+              second["lung"] == first["lung"] and second["breast"] == first["breast"])
+        check("a new category takes a new color", second["colon"] not in (first["lung"], first["breast"]))
+        check("natural order on first sight: breast before lung",
+              first["breast"] == render.palette_color(0) and first["lung"] == render.palette_color(1))
+        check("unknown is grey and never stored", second["unknown"] == render.UNKNOWN_COLOR
+              and "unknown" not in reg.stored("tissue_general"))
+        pinned = render.PaletteRegistry(pdir, {"tissue_general": {"lung": "black"}})
+        check("pinned colors win and are not written",
+              pinned.colors("tissue_general", ["lung"])["lung"] == "#000000"
+              and reg.stored("tissue_general")["lung"] == first["lung"])
+        check("a pinned color is not handed to a new category",
+              "#000000" not in set(pinned.colors("tissue_general", ["kidney"]).values()))
+        check("two registries on one directory keep both additions",
+              {"lung", "breast", "colon", "kidney"} <= set(render.PaletteRegistry(pdir).stored("tissue_general")))
+        check("no lock left behind", not (pdir / ".lock").exists())
+        seq = [render.palette_color(i) for i in range(120)]
+        check("the sequence has 120 distinct colors, none grey",
+              len(set(seq)) == 120 and not ({"#7f7f7f", "#c7c7c7", "#a6a6a6"} & set(seq)))
+        rgba, pal, cats = render.assign_colors(pd.Series(["b", "a", "a"], name="col"), registry=reg)
+        rgba2, pal2, _ = render.assign_colors(pd.Series(["c", "a"], name="col"), registry=reg)
+        check("assign_colors: the same category gets the same color in two figures",
+              np.allclose(pal["a"], pal2["a"]))
+
+        layout = _write_root(Path(tmp) / "root")
+        root = str(layout.root)
+        plot_umap.main(["--root", root, "--models", MODEL, "--modality", "bulk", "--subsample", "0",
+                        "--color", "tissue_general"])
+        stored = json.loads((layout.palettes_dir / "tissue_general.json").read_text())["colors"]
+        check("plot_umap stores the joint colors under results/representation/_palettes/",
+              {"Lung", "breast", "colon"} <= set(stored) and "unknown" not in stored)
+
+        plot_umap.main(["--root", root, "--models", MODEL, "--modality", "bulk", "--subsample", "0",
+                        "--color", "tissue_general", "--no-legend"])
+        nolegend = layout.representation_dir(MODEL) / "umap_bulk_test_nolegend.png"
+        check("--no-legend writes its own file", nolegend.exists()
+              and (layout.representation_dir(MODEL) / "umap_bulk_test.png").exists())
+        coords = np.random.default_rng(0).normal(size=(30, 2))
+        obs = pd.DataFrame({"t": list("abc") * 10, "modality": ["sc", "bulk"] * 15})
+        fig = render.draw_umap_panels(coords, obs, ["t", "modality"], modality_col="modality",
+                                      registry=reg, show_legend=False)
+        check("show_legend=False: no legend artist at all",
+              not [c for ax in fig.axes for c in ax.get_children() if isinstance(c, Legend)])
+        render.plt.close(fig)
+
+        real_umap = plot_umap.compute_umap
+        plot_umap.compute_umap = lambda *a, **k: (_ for _ in ()).throw(AssertionError("UMAP computed"))
+        try:
+            plot_umap.main(["--root", root, "--models", MODEL, "--modality", "bulk", "--subsample", "0",
+                            "--color", "tissue_general", "modality", "--legend-only", "--legend-columns", "2"])
+            fine = True
+        except AssertionError:
+            fine = False
+        finally:
+            plot_umap.compute_umap = real_umap
+        out = layout.representation_legend_dir("umap_bulk_test")
+        manifest = json.loads((out / "manifest.json").read_text()) if (out / "manifest.json").exists() else {}
+        check("--legend-only computes no UMAP", fine)
+        check("--legend-only: one png + pdf per key under _legends/<name>/",
+              all((out / f"legend_{k}.{e}").exists() for k in ("tissue_general", "modality") for e in ("png", "pdf")))
+        check("legend manifest: models and the categories drawn",
+              manifest.get("models") == [MODEL]
+              and set(manifest["categories"]["tissue_general"]) >= {"Lung", "breast", "colon"})
+        check("legend manifests are rename reference files", out / "manifest.json" in layout.model_reference_files())
+        check("--legend-only with --no-legend refused", raises(lambda: plot_umap.main(
+            ["--root", root, "--models", MODEL, "--legend-only", "--no-legend"]), SystemExit))
+        check("--palette-file with --palette local refused", raises(lambda: plot_umap.main(
+            ["--root", root, "--models", MODEL, "--palette", "local", "--palette-file", "x.yaml"]), SystemExit))
+
+        real_align = plot_alignment.compute_umap
+        plot_alignment.compute_umap = lambda *a, **k: (_ for _ in ()).throw(AssertionError("UMAP computed"))
+        try:
+            plot_alignment.main(["--root", root, "--models", MODEL, "--per-modality", "sc=100",
+                                 "--legend-only", "--color", "modality", "tissue_general", "paired"])
+            fine = True
+        except AssertionError:
+            fine = False
+        finally:
+            plot_alignment.compute_umap = real_align
+        out = layout.representation_legend_dir("alignment_test")
+        cats = json.loads((out / "manifest.json").read_text())["categories"]
+        check("alignment --legend-only: no UMAP, pair legend without the unpaired rows",
+              fine and "unpaired" not in cats["paired"] and len(cats["paired"]) == 10)
+
+        plot_pca.main(["--root", root, "--models", MODEL, "--modality", "bulk", "--subsample", "0",
+                       "--no-legend"])
+        check("plot_pca --no-legend", (layout.representation_dir(MODEL) / "pca_bulk_test_nolegend.png").exists())
+
+        palette.main(["--root", root, "show", "--column", "tissue_general"])
+        check("palette show writes a swatch", (layout.palettes_dir / "tissue_general.png").exists())
+        h5 = layout.embedding_file(MODEL, "sc", "test")
+        palette.main(["--root", root, "seed", "--column", "seeded", "--h5ad", str(h5)])
+        check("palette seed is a no-op for a column the file lacks", not (layout.palettes_dir / "seeded.json").exists())
+        palette.main(["--root", root, "seed", "--column", "tissue_general", "--h5ad", str(h5)])
+        check("palette seed keeps the stored colors",
+              json.loads((layout.palettes_dir / "tissue_general.json").read_text())["colors"]["Lung"] == stored["Lung"])
+
+
+def check_draw_order() -> None:
+    """--draw-order: pseudobulk over bulk, the rest in place."""
+    print("\n-- draw order --")
+    from evaluate.representation import render
+
+    check("default order unchanged", render.resolve_draw_order(None) == ("sc", "pseudobulk", "bulk", "cell_mean"))
+    check("bulk pseudobulk puts pseudobulk last of the data modalities",
+          render.resolve_draw_order(["bulk", "pseudobulk"]) == ("sc", "bulk", "pseudobulk", "cell_mean"))
+    check("an unknown modality is refused", raises(lambda: render.resolve_draw_order(["bulk", "pb"]), ValueError))
+    rng = np.random.default_rng(0)
+    obs = pd.DataFrame({"modality": ["bulk"] * 5 + ["pseudobulk"] * 5, "tissue_general": ["a", "b"] * 5})
+    coords = rng.normal(size=(10, 2))
+
+    def colors_drawn(order):
+        fig = render.draw_umap_panels(coords, obs, ["modality"], modality_col="modality",
+                                      draw_order=order)
+        ax = fig.axes[0]
+        sizes = [len(c.get_offsets()) for c in ax.collections]
+        markers = [c.get_paths()[0].vertices.shape[0] for c in ax.collections]
+        render.plt.close(fig)
+        return sizes, markers
+
+    default, flipped = colors_drawn(None), colors_drawn(render.resolve_draw_order(["bulk", "pseudobulk"]))
+    check("the flipped order draws the same collections in reverse",
+          default[0] == flipped[0] and default[1] == flipped[1][::-1] and default[1][0] != default[1][1])
+    with tempfile.TemporaryDirectory() as tmp:
+        _write_root(Path(tmp))
+        plot_alignment.main(["--root", tmp, "--models", MODEL, "--modalities", "bulk", "pseudobulk",
+                             "--per-modality", "bulk=all", "pseudobulk=all", "--color", "modality",
+                             "--draw-order", "bulk", "pseudobulk", "--tag", "poster"])
+        pngs = sorted(p.name for p in Path(tmp).rglob("alignment_test*_poster.png"))
+        check("plot_alignment --draw-order --tag writes the tagged figure", pngs == ["alignment_test_poster.png"])
+
+
 def main() -> None:
+    check_colors_legends()
+    check_draw_order()
     check_umap()
     check_pca()
     check_variant()

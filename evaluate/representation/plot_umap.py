@@ -15,6 +15,12 @@ spent inside the selection. Writes, per model::
 
 Any h5ad outside the layout works too (``--input file.h5ad --obsm-key X_pca``);
 the figure then goes next to it unless ``--out-dir`` says otherwise.
+
+Colors and legends (``render.add_color_args``, shared with plot_pca and plot_alignment):
+categories take their joint color from ``results/representation/_palettes/<column>.json``
+(``--palette local`` for per-figure colors); ``--no-legend`` draws the panels alone
+(``..._nolegend.png``); ``--legend-only`` draws no UMAP, only one wide legend per ``--color``
+key of the rows every listed model would plot, in ``results/representation/_legends/<name>/``.
 """
 
 from __future__ import annotations
@@ -34,7 +40,9 @@ from experiments.layout import ExperimentLayout, canonical_modality  # noqa: E40
 from utils.sampling import filter_mask, filter_tag, parse_filter_specs, parse_label_caps, STRATIFY_MODES, stratified_subsample  # noqa: E402
 from evaluate.io import EMB_KEY, load_embedding, load_external  # noqa: E402
 from evaluate.modalities import DISPLAY_NAMES  # noqa: E402
-from evaluate.representation.render import compute_umap, draw_umap_panels, save_coords, save_figure  # noqa: E402
+from evaluate.representation.render import (  # noqa: E402
+    ColorOptions, add_color_args, compute_umap, draw_umap_panels, palettes_dir_for, save_coords, save_figure,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -81,6 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-dist", type=float, default=0.5)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--dpi", type=int, default=200)
+    add_color_args(parser)
     from evaluate._recompute import add_recompute_arg
 
     add_recompute_arg(parser)
@@ -101,17 +110,46 @@ def prepare(adata, filters, args, label: str):
     return sub
 
 
-def plot_one(adata, out_stem: Path, title: str, args, labels: dict[str, str]) -> None:
+def plot_one(adata, out_stem: Path, title: str, args, labels: dict[str, str],
+             colors: ColorOptions | None = None, model: str | None = None) -> None:
     if adata.n_obs < 3:
         print(f"  [skip] {title}: only {adata.n_obs} rows")
+        return
+    if colors is not None and colors.legend_only:
+        colors.collector.add(adata.obs, model)
         return
     coords = compute_umap(adata.obsm[EMB_KEY], args.n_neighbors, args.min_dist, args.seed)
     modality_col = "modality" if "modality" in adata.obs.columns else None
     fig = draw_umap_panels(coords, adata.obs, args.color, modality_col=modality_col,
                            skip_unknown=args.skip_unknown, title=title, labels=labels,
-                           max_legend_entries=args.max_legend_entries)
+                           max_legend_entries=args.max_legend_entries,
+                           registry=colors.registry if colors else None,
+                           show_legend=colors.show_legend if colors else True)
     save_figure(fig, out_stem.with_suffix(".png"), dpi=args.dpi)
     save_coords(adata.obs, coords, out_stem.with_suffix(".parquet"))
+
+
+def legend_name(script: str, what: str, part: str, tag: str) -> str:
+    """Default ``--legend-name``: ``<script>_<modality>_<part>[_<filter>]``."""
+    return "_".join(x for x in (script, what, part, tag) if x)
+
+
+def write_legends(colors: ColorOptions, out_dir: Path, args, labels: dict[str, str], marker_style=None,
+                  **manifest) -> None:
+    """The ``--legend-only`` figures of what ``colors.collector`` gathered."""
+    try:
+        colors.collector.write(out_dir, colors.registry, labels, args.skip_unknown, args.max_legend_entries,
+                               args.legend_columns, marker_style, args.dpi,
+                               {"filter": list(args.filter or []), **manifest})
+    except ValueError as exc:
+        sys.exit(f"Error: --legend-only: {exc}")
+
+
+def legend_dir(layout: ExperimentLayout, name: str) -> Path:
+    try:
+        return layout.representation_legend_dir(name)
+    except ValueError as exc:
+        sys.exit(f"Error: --legend-name: {exc}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -121,6 +159,9 @@ def main(argv: list[str] | None = None) -> None:
     suffix = f"_{tag}" if tag else ""
     labels = parse_mapping(args.labels)
     row_labels = row_labels_or_exit(args, args.models or None)
+    layout = ExperimentLayout.from_root(args.root)
+    colors = ColorOptions(args, palettes_dir_for(layout))
+    suffix += colors.suffix
 
     if args.input is not None:
         adata = load_external(args.input, args.obsm_key)
@@ -129,19 +170,24 @@ def main(argv: list[str] | None = None) -> None:
         title = format_title(args.title, args.input.stem + (f" [{tag}]" if tag else ""),
                              model=args.input.stem, label=display_name(args.input.stem, row_labels), modality="", modality_name="", part="", filter=tag,
                              variant="")
-        plot_one(prepare(adata, filters, args, args.input.name), stem, title, args, labels)
+        plot_one(prepare(adata, filters, args, args.input.name), stem, title, args, labels, colors,
+                 args.input.stem)
+        if colors.legend_only:
+            name = args.legend_name or legend_name("umap", args.input.stem, "", tag)
+            write_legends(colors, out_dir / f"legend_{name}", args, labels, script="umap", name=name,
+                          input=str(args.input))
         return
 
     if not args.models:
         sys.exit("Error: give --models (or --input)")
-    layout = ExperimentLayout.from_root(args.root)
     label = canonical_modality(args.modality)
     from evaluate._recompute import skip_existing
 
     for model in args.models:
         out_dir = args.out_dir or layout.representation_dir(model, args.variant)
         stem = out_dir / f"umap_{label}_{args.part}{suffix}"
-        if skip_existing(f"{model}: {stem.name}.png", [stem.with_suffix(".png")], args.recompute):
+        if not colors.legend_only and skip_existing(f"{model}: {stem.name}.png", [stem.with_suffix(".png")],
+                                                    args.recompute):
             continue
         print(f"[{model}] {label} {args.part}")
         adata = load_embedding(layout, model, label, args.part, args.variant)
@@ -149,7 +195,12 @@ def main(argv: list[str] | None = None) -> None:
         title = format_title(args.title, f"{shown}: {label} {args.part}" + (f" [{tag}]" if tag else ""),
                              model=model, label=shown, modality=label, modality_name=DISPLAY_NAMES.get(label, label),
                              part=args.part, filter=tag, variant=args.variant or "")
-        plot_one(prepare(adata, filters, args, f"{model}/{label}_{args.part}"), stem, title, args, labels)
+        plot_one(prepare(adata, filters, args, f"{model}/{label}_{args.part}"), stem, title, args, labels,
+                 colors, model)
+    if colors.legend_only:
+        name = args.legend_name or legend_name("umap", label, args.part, tag)
+        write_legends(colors, legend_dir(layout, name), args, labels, script="umap", name=name,
+                      modality=label, part=args.part, variant=args.variant)
 
 
 if __name__ == "__main__":

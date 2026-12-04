@@ -18,6 +18,8 @@ Layout::
     └── results/                                  one directory per evaluation task
         ├── representation/<model>/[<variant>/]
         ├── representation/_alignment/<model>/[<variant>/]
+        ├── representation/_palettes/<obs column>.json  joint category colors of every figure
+        ├── representation/_legends/<name>/          legend-only figures (+ manifest.json)
         ├── reconstruction/<model>/<plan>[_<head>]/
         ├── reconstruction/_compare/<plan>/<name>/  model comparison tables (+ manifest.json)
         ├── reconstruction/_plots/<plan>/<name>/    model comparison figures (+ manifest.json)
@@ -66,7 +68,8 @@ SPLIT_PARTS = ("train", "test")
 EMBEDDING_PARTS = ("test", "train_subset")
 
 PCA_MODEL = "pca"
-_RESERVED_NAMES = {"_launches", "_alignment", "_renames.jsonl", "_plots", "_compare", "_checks"}
+_RESERVED_NAMES = {"_launches", "_alignment", "_renames.jsonl", "_plots", "_compare", "_checks",
+                   "_palettes", "_legends"}
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 RUN_CARD = "run.json"
@@ -283,6 +286,17 @@ class ExperimentLayout:
     def alignment_dir(self, model: str, variant: str | None = None) -> Path:
         return _with_variant(self.representation_root / "_alignment" / validate_model_name(model), variant)
 
+    @property
+    def palettes_dir(self) -> Path:
+        """``results/representation/_palettes/``: the joint color of every category, one
+        ``<obs column>.json`` each, shared by every representation figure."""
+        return self.representation_root / "_palettes"
+
+    def representation_legend_dir(self, name: str) -> Path:
+        """``results/representation/_legends/<name>/``: legend-only figures of one call
+        (``--legend-only``); its manifest lists the models under ``"models"``."""
+        return self.representation_root / "_legends" / validate_model_name(name)
+
     def task_root(self, task: str) -> Path:
         """``results/<task>/`` (e.g. ``reconstruction``, ``geneicl_benchmark``, ``scib_benchmark``)."""
         if not _MODEL_NAME_RE.match(str(task)):
@@ -387,4 +401,5 @@ class ExperimentLayout:
                 files.extend(sorted(self.results_dir.glob(f"*/{kind}/**/{ASSESSMENT_MANIFEST}")))
             for task in _ANALYSIS_TASKS:
                 files.extend(sorted(self.task_root(task).glob(f"*/{ASSESSMENT_MANIFEST}")))
+            files.extend(sorted((self.representation_root / "_legends").glob(f"*/{ASSESSMENT_MANIFEST}")))
         return files
