@@ -136,21 +136,29 @@ METRIC_COLUMNS = {
 }
 
 
-def metric_set_changes(stored: pd.DataFrame, args) -> list[str]:
-    """Skippable metrics whose presence in a stored ``scib.csv`` differs from this run's
-    settings (``metric_flags``). Read from the table itself, not from meta.json, which is
-    written before the Benchmarker runs and so can describe a run that never finished."""
+def align_stored_metrics(stored: pd.DataFrame, args) -> tuple[pd.DataFrame, list[str]]:
+    """``(stored without the metrics this run skips, metrics this run computes that stored lacks)``.
+
+    Each metric is per embedding on the same rows, and the aggregates are rebuilt on merge
+    (``scib_plot.merge_results``), so stored rows with extra metrics are reused as they are,
+    minus those columns. Only a missing metric needs the stored rows recomputed. Read from the
+    table itself, not from meta.json."""
     bio, batch = metric_flags(args)
     flags = {**bio, **(batch or {})}
-    changed = []
+    drop, missing = [], []
     for name, (_, key) in SKIPPABLE_METRICS.items():
-        if key not in flags:  # a batch metric with --bio-only
+        cols = METRIC_COLUMNS[name]
+        if key not in flags:  # a batch metric with --bio-only: not in either table
             continue
-        has = all(c in stored.columns for c in METRIC_COLUMNS[name])
-        if has != bool(flags[key]):
-            changed.append(f"{name}: {'stored' if has else 'not stored'}, "
-                           f"{'computed' if flags[key] else 'skipped'} now")
-    return changed
+        if flags[key]:
+            if not all(c in stored.columns for c in cols):
+                missing.append(name)
+        else:
+            drop += [c for c in cols if c in stored.columns]
+    if drop:
+        print(f"[reuse] stored rows: dropped {drop} (skipped in this run)")
+        stored = stored.drop(columns=drop)
+    return stored, missing
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -305,8 +313,7 @@ def selection_settings(args, modalities: list[str]) -> dict:
             "match_labels": bool(getattr(args, "match_labels", False)),
             "match_cap": getattr(args, "match_cap", None),
             "per_modality": [] if getattr(args, "match_labels", False) else list(args.per_modality or []),
-            "seed": args.seed,
-            "skip_metrics": sorted(set(getattr(args, "skip_metrics", None) or []))}
+            "seed": args.seed}
 
 
 def selection_changes(meta_path: Path, args, modalities: list[str]) -> list[str]:
@@ -316,7 +323,7 @@ def selection_changes(meta_path: Path, args, modalities: list[str]) -> list[str]
         return []
     old = json.loads(meta_path.read_text(encoding="utf-8"))
     defaults = {"variant": None, "shared_labels": False, "match_labels": False, "match_cap": None,
-                "per_modality": [], "filters": {}, "skip_metrics": []}
+                "per_modality": [], "filters": {}}
     new = selection_settings(args, modalities)
     if new["match_labels"] and old.get("match_labels"):
         old_pm = []  # ignored when matching
@@ -470,7 +477,9 @@ def main(argv: list[str] | None = None) -> Path:
             check_aggregates(stored)
         except ValueError as exc:
             sys.exit(f"Error: {exc}; rerun with --recompute")
-        changed = selection_changes(out_dir / "meta.json", args, modalities) + metric_set_changes(stored, args)
+        stored, missing = align_stored_metrics(stored, args)
+        changed = selection_changes(out_dir / "meta.json", args, modalities)
+        changed += [f"{m}: computed now, not stored" for m in missing]
         if changed:
             # Other rows (e.g. matching switched on): stored metrics are not comparable.
             print(f"[compute] every row: the stored scib.csv used another row selection or metric set ({changed}); "
