@@ -14,9 +14,18 @@ scored. Per task the fold metrics are averaged, then the tasks:
   predictions of a task pooled, the GeneICL paper's protocol; needs ``*.oof.csv``);
 - the mean rank over tasks of AUROC / Spearman (1 = best).
 
+Each suite mean is taken over the tasks where **every** row has a finite value of that
+metric, so all rows are averaged over the same tasks. A row that predicts a constant on a
+regression task (GeneICL's untuned probe does so where its fixed penalty zeroes every
+coefficient) has no Spearman / Pearson there; without this rule its correlation mean
+would cover only the tasks it did not give up on. ``reg_n_corr_tasks`` is the number of
+regression tasks the correlation means use and ``reg_n_constant`` the tasks where that row
+predicted a constant (``pred_constant`` in ``per_task.csv``).
+
 Writes ``results/geneicl_<suite>/_compare/<name>/`` (``--name``, default ``default``): ``summary.csv`` (one row per
 model or reference), ``per_task.csv`` and ``manifest.json`` (``"models"`` = the models of
-this repository; the references are listed apart, since they are GeneICL's files).
+this repository, ``"rows"`` = the rows as given, e.g. ``model@tuned``; the references are
+listed apart, since they are GeneICL's files).
 """
 
 from __future__ import annotations
@@ -45,6 +54,9 @@ METRICS = {
 }
 RANK_METRIC = {"classification": "auroc", "regression": "spearman"}
 REFERENCE_PREFIX = "ref:"
+CORR_METRICS = ("spearman", "pearson")
+# A prediction counts as constant when its SD is below this share of the target's SD.
+CONSTANT_TOL = 1e-9
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -89,8 +101,36 @@ def pooled_r2(oof: pd.DataFrame | None) -> dict[str, float]:
     return out
 
 
+def constant_tasks(oof: pd.DataFrame | None) -> set[str]:
+    """Tasks where every fold's out-of-fold prediction is constant (from ``*.oof.csv``)."""
+    if oof is None or oof.empty:
+        return set()
+    out = set()
+    for task, g in oof.groupby("task_id"):
+        y_sd = float(g["y_true"].std(ddof=0))
+        pred_sd = g.groupby("fold")["pred"].std(ddof=0).fillna(0.0)
+        if (pred_sd <= CONSTANT_TOL * max(y_sd, 1e-300)).all():
+            out.add(str(task))
+    return out
+
+
+def has_probe(layout, suite: str, row: str) -> bool:
+    """Whether ``row`` (a model, or ``model@tag``) has probe CSVs on ``suite``."""
+    prefix = probe_dir(layout, suite, *split_row(row)) / OUT_STEM
+    return any((prefix.parent / f"{prefix.name}_{tt}.csv").exists() for tt in TASK_TYPES)
+
+
+def plain_models(rows) -> list[str]:
+    """The model names of rows (``model@tag`` -> ``model``), in order, without repeats."""
+    return list(dict.fromkeys(split_row(r)[0] for r in rows))
+
+
 def per_task_table(runs: dict[str, dict]) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Fold-averaged metrics on the tasks every row scored; ``{task_type: n dropped}``."""
+    """Fold-averaged metrics on the tasks every row scored; ``{task_type: n dropped}``.
+
+    Regression rows get ``pred_constant``: no fold has a Spearman (benchmark.py leaves it
+    NaN when the prediction is constant), or the OOF predictions are constant in every fold.
+    """
     frames, dropped = [], {}
     for tt in TASK_TYPES:
         present = {label: run[tt] for label, run in runs.items() if run[tt] is not None and len(run[tt])}
@@ -110,6 +150,9 @@ def per_task_table(runs: dict[str, dict]) -> tuple[pd.DataFrame, dict[str, int]]
             agg["n_folds"] = sub.groupby(["task_id", "dataset"])["fold"].nunique().to_numpy()
             if tt == "regression":
                 agg["r2_pooled_oof"] = agg["task_id"].map(pooled_r2(runs[label]["oof"]))
+                const = constant_tasks(runs[label]["oof"])
+                no_corr = agg["spearman"].isna() if "spearman" in agg.columns else False
+                agg["pred_constant"] = agg["task_id"].astype(str).isin(const) | no_corr
             agg.insert(0, "task_type", tt)
             agg.insert(0, "row", label)
             frames.append(agg)
@@ -124,16 +167,50 @@ def per_task_table(runs: dict[str, dict]) -> tuple[pd.DataFrame, dict[str, int]]
     return table, dropped
 
 
-def summarize(table: pd.DataFrame, labels: list[str]) -> pd.DataFrame:
+def summary_columns(tt: str) -> list[str]:
+    return METRICS[tt] + (["r2_pooled_oof"] if tt == "regression" else []) + [f"rank_{RANK_METRIC[tt]}"]
+
+
+def complete_tasks(table: pd.DataFrame, labels: list[str], tt: str, metric: str) -> list[str]:
+    """The ``tt`` tasks where every row of ``labels`` has a finite ``metric``."""
+    if table.empty or metric not in table.columns:
+        return []
+    sub = table[(table["task_type"] == tt) & table["row"].isin(labels)]
+    if sub.empty:
+        return []
+    wide = sub.pivot_table(index="task_id", columns="row", values=metric, aggfunc="first", dropna=False)
+    wide = wide.reindex(columns=[lab for lab in labels if lab in set(sub["row"])])
+    return sorted(wide.index[wide.notna().all(axis=1)].astype(str))
+
+
+def summarize(table: pd.DataFrame, labels: list[str], verbose: bool = True) -> pd.DataFrame:
+    """Suite means per row, each over the tasks where every row has that metric."""
+    keep: dict[tuple[str, str], list[str]] = {}
+    for tt in TASK_TYPES:
+        n_all = int(table.loc[table["task_type"] == tt, "task_id"].nunique()) if len(table) else 0
+        for c in summary_columns(tt):
+            keep[tt, c] = complete_tasks(table, labels, tt, c)
+        if verbose and n_all:
+            corr = keep[tt, "spearman"] if tt == "regression" else keep[tt, RANK_METRIC[tt]]
+            if len(corr) < n_all:
+                left = sorted(set(table.loc[table["task_type"] == tt, "task_id"].astype(str)) - set(corr))
+                what = "Spearman / Pearson" if tt == "regression" else RANK_METRIC[tt]
+                print(f"  [warn] {tt}: {len(left)} of {n_all} tasks lack a {what} for some row "
+                      f"(constant predictions) and are left out of its mean, which uses the other "
+                      f"{len(corr)}: {left}")
     rows = []
     for label in labels:
         row = {"row": label}
         for tt in TASK_TYPES:
             sub = table[(table["row"] == label) & (table["task_type"] == tt)] if len(table) else table
             row[f"n_{tt}_tasks"] = len(sub)
-            cols = METRICS[tt] + (["r2_pooled_oof"] if tt == "regression" else []) + [f"rank_{RANK_METRIC[tt]}"]
-            for c in cols:
-                row[f"{tt[:3]}_{c}"] = float(sub[c].mean()) if c in sub.columns and len(sub) else np.nan
+            for c in summary_columns(tt):
+                vals = sub.loc[sub["task_id"].astype(str).isin(keep[tt, c]), c] if c in sub.columns else []
+                row[f"{tt[:3]}_{c}"] = float(np.mean(vals)) if len(vals) else np.nan
+            if tt == "regression":
+                row["reg_n_corr_tasks"] = len(keep[tt, "spearman"])
+                row["reg_n_constant"] = (int(sub["pred_constant"].sum())
+                                         if "pred_constant" in sub.columns else 0)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -210,15 +287,17 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     table.to_csv(out_dir / "per_task.csv", index=False)
     summary.to_csv(out_dir / "summary.csv", index=False)
     (out_dir / "manifest.json").write_text(json.dumps({
-        "analysis": "geneicl", "suite": args.suite, "models": list(args.models), "references": references,
+        "analysis": "geneicl", "suite": args.suite, "models": plain_models(args.models),
+        "rows": list(args.models), "references": references,
         "n_tasks": {tt: int((table["task_type"] == tt).sum() // max(len(runs), 1)) if len(table) else 0
                     for tt in TASK_TYPES},
         "n_tasks_dropped": dropped,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     show = ["row", "n_classification_tasks", "cla_auroc", "cla_rank_auroc",
-            "n_regression_tasks", "reg_spearman", "reg_r2_pooled_oof", "reg_rank_spearman"]
-    with pd.option_context("display.width", 160, "display.max_columns", 12, "display.precision", 3):
+            "n_regression_tasks", "reg_n_corr_tasks", "reg_n_constant", "reg_spearman",
+            "reg_r2_pooled_oof", "reg_rank_spearman"]
+    with pd.option_context("display.width", 180, "display.max_columns", 14, "display.precision", 3):
         print(summary[[c for c in show if c in summary.columns]].to_string(index=False))
     print(f"wrote {out_dir}")
     return summary

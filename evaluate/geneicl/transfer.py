@@ -69,8 +69,14 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from evaluate._cli import add_row_labels_arg, display_name, parse_mapping, parse_with_config, row_labels_or_exit  # noqa: E402
 from evaluate.geneicl import suite as S  # noqa: E402
-from evaluate.geneicl.compare import METRICS, available_models, load_runs, per_task_table  # noqa: E402
-from evaluate.geneicl.run_probe import OUT_STEM, TAG_SEP, probe_dir, split_row, task_name  # noqa: E402
+from evaluate.geneicl.compare import (  # noqa: E402
+    METRICS,
+    available_models,
+    has_probe,
+    load_runs,
+    per_task_table,
+)
+from evaluate.geneicl.run_probe import TAG_SEP, split_row, task_name  # noqa: E402
 
 DEFAULT_METRICS = ["f1_macro", "r2_pooled_oof"]
 METRIC_TYPE = {m: tt for tt, ms in METRICS.items() for m in ms} | {"r2_pooled_oof": "regression"}
@@ -147,11 +153,6 @@ def min_baselines(value) -> dict[str, float]:
     out = dict(DEFAULT_MIN_BASELINE)
     out.update({k: float(v) for k, v in parse_mapping(value, "--min-baseline").items()})
     return out
-
-
-def has_probe(layout, suite: str, row: str) -> bool:
-    prefix = probe_dir(layout, suite, *split_row(row)) / OUT_STEM
-    return any((prefix.parent / f"{prefix.name}_{tt}.csv").exists() for tt in METRICS)
 
 
 def resolve_null(layout, suite: str, args, sets) -> tuple[list[tuple[str, str]], str]:

@@ -20,6 +20,15 @@ The ``model`` column of the CSVs holds the probe key (``cancerfoundation``, or
 ``cf_<embedder>``), never the model name, so renaming a model only moves directories.
 ``--datasets`` scores only the tasks of those datasets, through a filtered copy of the
 suite index under the task directory.
+
+``--probe tuned`` runs GeneICL's **tuned** elastic net on the embeddings instead: the shim
+also puts the key into ``benchmark.py``'s ``CLASSICAL`` set, so its own tuned path runs (a
+50-candidate random search over alpha / C and l1_ratio, inner 5-fold CV, on PCA-90%), on
+the same outer folds. That is the protocol of GeneICL's ``en`` reference row (on genes),
+so ``<model>@tuned`` vs ``ref:en`` is like for like. The default probe's fixed penalty
+(alpha 1 on unscaled targets, C 1) zeroes every coefficient on low-variance targets
+(CCLE IC50, GTEx telomere length), so every embedding predicts a constant there. Results
+go to the run tag ``tuned`` unless ``--run-tag`` names another.
 """
 
 from __future__ import annotations
@@ -45,6 +54,9 @@ SHIM = Path(__file__).resolve().parent / "_probe_shim.py"
 PYTHON_ENV_VAR = "GENEICL_PYTHON"
 OUT_STEM = "probe"
 SUBSET_DIR = "_suite_subset"
+PROBES = ("default", "tuned")
+TUNED_TAG = "tuned"
+TUNED_ENV_VAR = "CF_PROBE_TUNED"   # read by _probe_shim.py
 _SAFE = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./")
 
 
@@ -68,6 +80,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="model= key given to benchmark.py (default: cancerfoundation, or cf_<embedder>)")
     parser.add_argument("--datasets", nargs="*", default=None, help="Score only the tasks of these datasets")
     parser.add_argument("--seed", type=int, default=42, help="CV seed (GeneICL's reported runs use 42)")
+    parser.add_argument("--probe", default="default", choices=PROBES,
+                        help="default: GeneICL's untuned FM probe (PCA-95%% + elastic net with a fixed "
+                             "penalty); tuned: its tuned elastic net (random search, inner CV, PCA-90%%), "
+                             f"written to the run tag '{TUNED_TAG}' unless --run-tag is given")
     parser.add_argument("--resume", action="store_true",
                         help="Keep folds already on disk (benchmark.py overwrite=false)")
     parser.add_argument("--dry-run", action="store_true", help="Print the command and stop")
@@ -129,6 +145,14 @@ def build_command(python: str, repo: Path, key: str, emb_dir: Path, data_dir: Pa
     return [python, str(SHIM), str(repo), key, *(f"{k}={hydra_value(v)}" for k, v in overrides.items())]
 
 
+def probe_env(probe: str) -> dict[str, str]:
+    """The shim's environment: this one, with ``CF_PROBE_TUNED`` set for the tuned probe."""
+    env = {k: v for k, v in os.environ.items() if k != TUNED_ENV_VAR}
+    if probe == "tuned":
+        env[TUNED_ENV_VAR] = "1"
+    return env
+
+
 TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 TAG_SEP = "@"
 
@@ -159,6 +183,8 @@ def main(argv: list[str] | None = None) -> dict:
     layout = ExperimentLayout.from_root(args.root)
     from evaluate._recompute import skip_existing
 
+    if args.probe == "tuned" and not args.run_tag:
+        args.run_tag = TUNED_TAG
     done_dir = probe_dir(layout, args.suite, name, args.run_tag)
     if skip_existing(f"GeneICL probe {name} ({args.suite})",
                      [done_dir / f for f in ("run.json", "probe_classification.csv", "probe_regression.csv")],
@@ -184,14 +210,17 @@ def main(argv: list[str] | None = None) -> dict:
     key = args.probe_key or default_probe_key(card)
     python = args.geneicl_python or os.environ.get(PYTHON_ENV_VAR) or sys.executable
     cmd = build_command(python, repo, key, emb_dir, data_dir, out_dir, args.seed, args.resume)
+    env = probe_env(args.probe)
+    print(f"Probe: {args.probe}" + (f" ({TUNED_ENV_VAR}=1)" if args.probe == "tuned" else ""))
     print("Command:\n  " + " ".join(cmd))
     if args.dry_run:
-        return {"command": cmd}
+        return {"command": cmd, "probe": args.probe, "out_dir": str(out_dir)}
 
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, env=env)
     run = {
-        "model": name, "run_tag": args.run_tag, "suite": args.suite, "probe_key": key, "seed": args.seed,
+        "model": name, "run_tag": args.run_tag, "suite": args.suite, "probe": args.probe,
+        "probe_key": key, "seed": args.seed,
         "resume": args.resume,
         "datasets": args.datasets or None, "started": started,
         "finished": datetime.now(timezone.utc).isoformat(timespec="seconds"),

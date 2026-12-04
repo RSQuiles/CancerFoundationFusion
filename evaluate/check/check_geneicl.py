@@ -42,6 +42,7 @@ import numpy as np
 import pandas as pd
 
 EMB_MODELS = {"scfoundation"}
+CLASSICAL = {"en"}
 
 def main():
     cfg = dict(a.split("=", 1) for a in sys.argv[1:])
@@ -59,7 +60,8 @@ def main():
         X = e["emb"][[pos[str(s)] for s in z["sample_ids"].tolist()]]
         for fold in range(2):
             m = {"model": cfg["model"], "dataset": t["dataset"], "task_id": t["task_id"],
-                 "task_type": t["task_type"], "fold": fold, "n_train": len(X) // 2, "n_test": len(X) // 2}
+                 "task_type": t["task_type"], "fold": fold, "n_train": len(X) // 2, "n_test": len(X) // 2,
+                 "tuned": cfg["model"] in CLASSICAL}
             if t["task_type"] == "classification":
                 m.update(auroc=0.5 + 0.1 * fold, auprc=0.5, balanced_accuracy=0.5, mcc=0.0, f1_macro=0.5)
             else:
@@ -222,6 +224,20 @@ def check_probe(tmp: Path, repo: Path, layout: ExperimentLayout) -> None:
           and json.loads((task_dir / "run.json").read_text(encoding="utf-8"))["panel_hashes"].keys()
           == {"DSA.npz", "DSB.npz"})
 
+    check("default probe recorded, shim not told to tune", run["probe"] == "default" and not cls["tuned"].any())
+    check("tuned env only for the tuned probe", run_probe.probe_env("tuned").get(run_probe.TUNED_ENV_VAR) == "1"
+          and run_probe.TUNED_ENV_VAR not in run_probe.probe_env("default"))
+    dry_tuned = run_probe.main(base + ["--model", "fake", "--probe", "tuned", "--dry-run"])
+    check("tuned probe writes to the run tag 'tuned'",
+          Path(dry_tuned["out_dir"]) == task_dir / run_probe.TUNED_TAG and dry_tuned["probe"] == "tuned")
+    tuned = run_probe.main(base + ["--model", "fake", "--probe", "tuned"])
+    tuned_cls = pd.read_csv(task_dir / run_probe.TUNED_TAG / "probe_classification.csv")
+    check("shim put the key in CLASSICAL (tuned path) for --probe tuned",
+          tuned_cls["tuned"].all() and tuned["probe"] == "tuned" and tuned["run_tag"] == "tuned")
+    check("the untagged results are left alone", not pd.read_csv(task_dir / "probe_classification.csv")["tuned"].any())
+    check("tuned row readable as model@tuned", compare.has_probe(layout, "benchmark", "fake@tuned")
+          and not compare.has_probe(layout, "benchmark", "fake@nothing"))
+
     run_probe.main(base + ["--model", "fake", "--datasets", "DSB", "--probe-key", "subset_key"])
     cls = pd.read_csv(task_dir / "probe_classification.csv")
     subset = task_dir / run_probe.SUBSET_DIR
@@ -262,6 +278,46 @@ def check_compare(tmp: Path, repo: Path, suite: Path, layout: ExperimentLayout) 
     check("fold mean of Spearman", np.isclose(summary.loc[0, "reg_spearman"], 0.3))
     check("unknown model refused", raises(lambda: compare.main(["--root", str(tmp / "root"),
                                                                  "--models", "nobody"]), SystemExit))
+
+
+def check_shared_tasks() -> None:
+    print("\n-- compare: correlation means over the tasks every row has --")
+
+    def reg(model, tasks):
+        rows, oof = [], []
+        for task, (rho, const) in tasks.items():
+            for fold in range(2):
+                rows.append({"model": model, "dataset": task.split("::")[0], "task_id": task,
+                             "task_type": "regression", "fold": fold, "n_train": 5, "n_test": 5,
+                             "spearman": np.nan if const else rho, "pearson": np.nan if const else rho,
+                             "r2": 0.0 if const else rho ** 2})
+                y = np.arange(5, dtype=float) + fold
+                oof += [{"model": model, "task_id": task, "fold": fold, "y_true": a,
+                         "pred": 2.0 if const else a} for a in y]
+        return {"classification": None, "regression": pd.DataFrame(rows), "oof": pd.DataFrame(oof)}
+
+    runs = {"a": reg("a", {"T::easy": (0.6, False), "T::hard": (0.0, True)}),
+            "b": reg("b", {"T::easy": (0.4, False), "T::hard": (0.2, False)})}
+    table, _ = compare.per_task_table(runs)
+    const = table.set_index(["row", "task_id"])["pred_constant"]
+    check("pred_constant: NaN Spearman / constant OOF flagged", bool(const["a", "T::hard"])
+          and not const["a", "T::easy"] and not const["b", "T::hard"])
+    check("constant OOF found without the NaN", compare.constant_tasks(runs["a"]["oof"]) == {"T::hard"})
+    summary = compare.summarize(table, ["a", "b"]).set_index("row")
+    check("Spearman mean over the shared finite task only (not b's mean over both)",
+          np.isclose(summary.loc["a", "reg_spearman"], 0.6) and np.isclose(summary.loc["b", "reg_spearman"], 0.4))
+    check("rank over the shared task", summary.loc["a", "reg_rank_spearman"] == 1.0
+          and summary.loc["b", "reg_rank_spearman"] == 2.0)
+    check("R2 keeps every task (finite for both)", np.isclose(summary.loc["b", "reg_r2"], (0.16 + 0.04) / 2))
+    check("counts: corr tasks shared, constant per row", summary.loc["a", "reg_n_corr_tasks"] == 1
+          and summary.loc["a", "reg_n_constant"] == 1 and summary.loc["b", "reg_n_constant"] == 0
+          and summary.loc["a", "n_regression_tasks"] == 2)
+    alone = compare.summarize(table, ["b"]).set_index("row")
+    check("a row alone uses all its tasks", np.isclose(alone.loc["b", "reg_spearman"], 0.3))
+    folds = plot_benchmark.fold_summary(runs, table, ["a", "b"], ["spearman"]).set_index("row")
+    check("CV bars use the same shared tasks", folds.loc["b", "n_tasks"] == 1
+          and np.isclose(folds.loc["b", "mean"], 0.4))
+    check("plain models of tagged rows", compare.plain_models(["a@tuned", "a", "b@cv43"]) == ["a", "b"])
 
 
 def check_plot(tmp: Path, layout: ExperimentLayout) -> None:
@@ -336,6 +392,15 @@ def check_plot(tmp: Path, layout: ExperimentLayout) -> None:
     check("plot group expanded, summary left out",
           (sub / "heatmap_auroc.png").exists() and not (sub / "summary_table.png").exists())
     check("models kept in the given order", plot_benchmark.select_models(["b", "a"], ["a", "b", "c"]) == ["b", "a"])
+    check("a tagged row is accepted when its probe files exist",
+          plot_benchmark.select_models(["a@tuned"], ["a"], lambda r: r == "a@tuned") == ["a@tuned"])
+    check("a tagged row without files refused",
+          raises(lambda: plot_benchmark.select_models(["a@x"], ["a"], lambda r: False), SystemExit))
+    tuned_plot = plot_benchmark.main(root + ["--name", "tuned_rows", "--models", "fake", "fake@tuned",
+                                             "--plots", "summary_table"])
+    tuned_manifest = json.loads((tuned_plot / "manifest.json").read_text(encoding="utf-8"))
+    check("manifest: plain models, tagged rows apart", tuned_manifest["models"] == ["fake"]
+          and tuned_manifest["rows"] == ["fake", "fake@tuned"])
     check("_plots is not listed as a model", compare.available_models(layout, "benchmark") == ["fake", "fake2"])
     check("best mask keeps ties and ignores NaN", plot_benchmark.is_best(
         np.array([0.5, np.nan, 0.5, 0.2]), "max").tolist() == [True, False, True, False])
@@ -487,6 +552,7 @@ def main() -> None:
             check_embed(tmp, repo, suite, layout)
             check_probe(tmp, repo, layout)
             check_compare(tmp, repo, suite, layout)
+            check_shared_tasks()
             check_plot(tmp, layout)
     finally:
         EMBEDDERS.pop("_geneicl_fake", None)

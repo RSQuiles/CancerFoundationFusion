@@ -86,6 +86,7 @@ SUMMARY_COLUMNS = [
     Col("cla_f1_macro", "Macro F1", "classification"),
     Col("cla_rank_auroc", "Rank AUROC", "classification", "min", "{:.2f}"),
     Col("n_regression_tasks", "Tasks", "regression", None),
+    Col("reg_n_constant", "Constant", "regression", None, "{:.0f}"),
     Col("reg_spearman", "Spearman", "regression"),
     Col("reg_pearson", "Pearson", "regression"),
     Col("reg_r2", "R²", "regression"),
@@ -125,14 +126,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def select_models(requested: list[str], available: list[str]) -> list[str]:
-    """The models to plot, in order (default: every model with results on the suite)."""
+def select_models(requested: list[str], available: list[str], has_run=None) -> list[str]:
+    """The models to plot, in order (default: every model with results on the suite).
+
+    A requested ``model@tag`` row (``run_probe --run-tag`` / ``--probe tuned``) is accepted
+    when ``has_run(row)`` finds its probe files.
+    """
     if not available:
         sys.exit("Error: no model has GeneICL results; run evaluate.geneicl.run_probe first")
     if not requested:
         return list(available)
     models = list(dict.fromkeys(requested))
-    unknown = [m for m in models if m not in available]
+    unknown = [m for m in models if m not in available
+               and not (has_run is not None and "@" in m and has_run(m))]
     if unknown:
         sys.exit(f"Error: no GeneICL results for {unknown}; available: {available}")
     return models
@@ -253,11 +259,17 @@ def plot_summary_table(summary: pd.DataFrame, suite: str, highlight_top: int = D
     present = [tt for tt in C.TASK_TYPES
                if f"n_{tt}_tasks" in summary.columns and (summary[f"n_{tt}_tasks"] > 0).any()]
     cols = [Col(c.key, c.header, c.group.capitalize(), c.best, c.fmt) for c in SUMMARY_COLUMNS
-            if c.group in present]
+            if c.group in present and c.key in summary.columns]
+    note = f"{highlight_note(highlight_top)} Rank: mean per-task rank, 1 = best."
+    if "regression" in present and "reg_n_corr_tasks" in summary.columns:
+        n_reg = int(summary["n_regression_tasks"].max())
+        n_corr = int(summary["reg_n_corr_tasks"].iloc[0])
+        note += (f" Constant: regression tasks where the row predicts a constant (no Spearman)."
+                 f" Spearman, Pearson and their rank: mean over the {n_corr} of {n_reg} regression"
+                 " tasks where every row has a value.")
     return draw_metric_table(
         summary, [_label(r, labels) for r in summary["row"]], cols,
-        f"GeneICL {suite}: mean over the tasks every row scored",
-        f"{highlight_note(highlight_top)} Rank: mean per-task rank, 1 = best.",
+        f"GeneICL {suite}: mean over the tasks every row scored", note,
         highlight_top=highlight_top)
 
 
@@ -265,8 +277,9 @@ def fold_summary(runs: dict[str, dict], table: pd.DataFrame, rows: list[str],
                  metrics: list[str] | None = None) -> pd.DataFrame:
     """Per row and metric: mean and SD over the CV folds of the per-fold suite value.
 
-    Fold k's suite value is the mean over the shared tasks (those of ``table``) of fold k's
-    score. ``metrics`` (default every ``CV_METRICS``) sets which metrics and their order. A row
+    Fold k's suite value is the mean over the shared tasks of fold k's score: the tasks of
+    ``table`` where every row has a finite fold-mean of the metric (``compare.complete_tasks``,
+    the tasks the summary table averages). ``metrics`` (default every ``CV_METRICS``) sets which metrics and their order. A row
     whose probe file has no ``fold`` column is left out with a warning.
     Columns: row, task_type, metric, mean, sd (ddof=1), n_folds, n_tasks.
     """
@@ -277,7 +290,7 @@ def fold_summary(runs: dict[str, dict], table: pd.DataFrame, rows: list[str],
     warned: set[tuple[str, str]] = set()
     for metric in metrics or CV_METRICS:
         tt = HEATMAP_METRICS[metric][0]
-        shared = set(table.loc[table["task_type"] == tt, "task_id"])
+        shared = set(C.complete_tasks(table, rows, tt, metric))
         if not shared:
             continue
         for row in rows:
@@ -289,7 +302,7 @@ def fold_summary(runs: dict[str, dict], table: pd.DataFrame, rows: list[str],
                 continue
             if metric not in df.columns:
                 continue
-            sub = df[df["task_id"].isin(shared)]
+            sub = df[df["task_id"].astype(str).isin(shared)]
             per_fold = sub.groupby("fold")[metric].mean().dropna()
             out.append({
                 "row": row, "task_type": tt, "metric": metric,
@@ -392,7 +405,7 @@ def main(argv: list[str] | None = None) -> Path | None:
         out_dir = layout.task_plot_dir(task_name(args.suite), args.name)
     except ValueError as exc:
         sys.exit(f"Error: --name: {exc}")
-    models = select_models(args.models, available)
+    models = select_models(args.models, available, lambda r: C.has_probe(layout, args.suite, r))
     plots = select_plots(args.plots)
     cv_metrics = select_cv_metrics(args.cv_metrics)
 
@@ -440,7 +453,7 @@ def main(argv: list[str] | None = None) -> Path | None:
 
     (out_dir / ASSESSMENT_MANIFEST).write_text(json.dumps({
         "analysis": "geneicl_plot", "suite": args.suite, "name": args.name,
-        "models": models, "references": references,
+        "models": C.plain_models(models), "rows": models, "references": references,
         "plots": written, "skipped": skipped, "n_tasks_dropped": dropped,
         "highlight_top": args.highlight_top, "row_labels": labels,
         **({"cv_metrics": list(dict.fromkeys(folds["metric"]))} if CV_BARPLOT in written else {}),

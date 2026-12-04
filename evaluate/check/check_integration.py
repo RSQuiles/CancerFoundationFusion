@@ -462,17 +462,43 @@ def check_skip_metrics() -> None:
     check("run_benchmark: Benchmarker gets the flags",
           seen["bio"]["clisi_knn"] is False and seen["batch"]["ilisi_knn"] is False
           and seen["bio"]["silhouette_label"] is True)
+    # Stored rows scored with LISI, a run that skips it: reused minus those columns.
+    from evaluate.integration.scib_plot import results_table, split_results, merge_results
+
+    bio_m = ["Isolated labels", "KMeans NMI", "KMeans ARI", "Silhouette label", "cLISI"]
+    batch_m = ["BRAS", "iLISI", "Graph connectivity", "PCR comparison"]
+    types = pd.Series(["Bio conservation"] * len(bio_m) + ["Batch correction"] * len(batch_m),
+                      index=bio_m + batch_m)
+    rng = np.random.default_rng(1)
+    vals = pd.DataFrame(rng.uniform(size=(2, len(types))), columns=types.index, index=["m1", "m2"])
+    stored = results_table(vals, types, False)
+    lisi = ["--skip-metrics", "clisi", "ilisi", "--pre-integrated", "pca"]
+    trimmed, missing = scib_benchmark.align_stored_metrics(stored, parse(lisi))
+    check("skipped metrics dropped from the stored rows, nothing missing",
+          "cLISI" not in trimmed.columns and "iLISI" not in trimmed.columns and missing == [])
+    keep = [c for c in types.index if c not in ("cLISI", "iLISI")]
+    new_vals = pd.DataFrame(rng.uniform(size=(1, len(keep))), columns=keep, index=["m3"])
+    new = results_table(new_vals, types[keep], False)
+    raw, _ = merge_results(trimmed, new, ["m1", "m2", "m3"])
+    bio_keep = [c for c in bio_m if c != "cLISI"]
+    check("merged: stored values kept, Bio = mean of the remaining bio metrics",
+          np.isclose(float(raw.loc["m1", "KMeans NMI"]), vals.loc["m1", "KMeans NMI"])
+          and np.isclose(float(raw.loc["m1", "Bio conservation"]), vals.loc["m1", bio_keep].mean())
+          and np.isclose(float(raw.loc["m3", "BRAS"]), new_vals.loc["m3", "BRAS"]))
+    check("merged table has the run's metric set", list(split_results(raw)[1].index) == keep)
+    no_lisi = stored.drop(columns=["cLISI", "iLISI"])
+    _, missing = scib_benchmark.align_stored_metrics(no_lisi, parse(["--pre-integrated", "pca"]))
+    check("a metric computed now but not stored is reported", sorted(missing) == ["clisi", "ilisi"])
+    bio_stored = stored.drop(columns=batch_m + ["Isolated labels"])
+    check("--bio-only ignores the batch metrics",
+          scib_benchmark.align_stored_metrics(bio_stored, parse(["--bio-only"]))[1] == [])
     with tempfile.TemporaryDirectory() as tmp:
         meta = Path(tmp) / "meta.json"
         meta.write_text(json.dumps({"modalities": ["bulk", "pseudobulk"], "part": "test", "batch_key": "modality",
                                     "label_key": "tissue_general", "filters": {}, "per_modality": [],
                                     "shared_labels": False, "seed": 0}), encoding="utf-8")
-        changed = scib_benchmark.selection_changes(meta, args, ["bulk", "pseudobulk"])
-        check("a stored run with every metric counts as another metric set",
-              any(c.startswith("skip_metrics") for c in changed))
-        check("no skip matches a stored run from before the option",
-              scib_benchmark.selection_changes(meta, parse([]), ["bulk", "pseudobulk"]) == [])
-
+        check("skip_metrics is not a row selection",
+              scib_benchmark.selection_changes(meta, parse(lisi), ["bulk", "pseudobulk"]) == [])
 
 def check_table_columns() -> None:
     print("\n-- integration --columns --")
