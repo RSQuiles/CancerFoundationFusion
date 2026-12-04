@@ -15,7 +15,8 @@
 #   alignment_all       every test row of every modality
 #   alignment_bulk_pb   bulk and pseudobulk only, every row
 #   alignment_matched   curated tissues, per tissue the same count from every modality
-#                       (the rows the scIB tables below score)
+# scIB without cLISI / iLISI (skip_metrics); the summary table shows only the scIB columns
+# listed under its `columns`.
 
 project_root: /cluster/work/boeva/rquiles/CancerFoundationFusion
 
@@ -37,8 +38,7 @@ environments:
 
 definitions:
   row_labels: &row_labels evaluate/configs/model_labels.yaml
-  models: &models [sc_baseline, bulk_baseline, unified_baseline, align_agg_infonce, align_cdd,
-                   align_combo_cdd]
+  models: &models [sc_baseline, bulk_baseline, unified_baseline, align_agg_infonce, align_cdd, align_paired, align_contrastive, align_combo_contrastive, align_combo_cdd, align_combo_contrastive] 
   curated: &curated ["tissue_label_source=cellxgene,archs4"]
 
 tasks:
@@ -46,9 +46,13 @@ tasks:
   representation:
     shared:
       part: test
+      stratify_by: [tissue_general]
+      stratify_mode: proportional       # as in the baselines config
+      unknown_frac: 0.05
+      cap_labels: {paired: 0.1, "cell line": 0.1, "in vitro": 0.05, xenograft: 0.05}
       skip_unknown: true
       labels: {tissue_general: Tissue, modality: Modality, paired: Pair}
-      row_labels: *row_labels
+      row_labels: *row_labels     # {label} in the titles
       draw_order: [bulk, pseudobulk]   # pseudobulk over bulk (sc under both, cell means on top)
       seed: 0
     steps:
@@ -58,10 +62,10 @@ tasks:
         args:
           models: *models
           modalities: [sc, pseudobulk, bulk]
-          per_modality: ["sc=all", "bulk=all", "pseudobulk=all"]
-          color: [modality, tissue_general]
+          per_modality: ["sc=20000", "bulk=20000", "pseudobulk=all"]
+          color: [modality]
           tag: poster_all
-          title: "{label}: all test rows ({counts})"
+          title: "{label} Modality UMAP"
       # Bulk and pseudobulk only, every row (the full-data view of the matched bulk-pb figure).
       alignment_bulk_pb:
         script: alignment
@@ -88,7 +92,9 @@ tasks:
 
   # ---- 2. scIB (bulkFM env) --------------------------------------------------------------
   # One run per modality set over the six models -> results/scib_benchmark/poster_<set>/.
-  # Matched per tissue and on the tissues every modality has, as the leiden_s1 runs.
+  # Plus bio conservation per modality (sc, bulk) on the own-panel files, as leiden_s1.
+  # No cLISI / iLISI: the Bio / Batch aggregates are the means of the other metrics. A stored
+  # run scored with them is recomputed for every model (another metric set).
   # pca_leiden_s1 is the pre-integrated reference for the PCR comparison only (not a row;
   # add it to models to show it as the unintegrated baseline).
   integration:
@@ -97,6 +103,7 @@ tasks:
       label_key: tissue_general
       filter: *curated
       n_jobs: 1
+      skip_metrics: [clisi, ilisi]
       row_labels: *row_labels
     steps:
       scib_bulk_pb:
@@ -108,8 +115,8 @@ tasks:
           pre_integrated: pca_leiden_s1
           modalities: [bulk, pseudobulk]
           batch_key: modality
-          shared_labels: true
-          match_labels: true
+          # shared_labels: true
+          # match_labels: true
       scib_sc_pb:
         environment: host
         script: scib
@@ -124,10 +131,48 @@ tasks:
           <<: *scib
           name: poster_sc_bulk
           modalities: [sc, bulk]
-      scib_all:
+      scib_all:                 # its bio score is the summary's sc-bulk-pb column
         environment: host
         script: scib
         args:
           <<: *scib
           name: poster_all
           modalities: [sc, pseudobulk, bulk]
+      # Bio conservation inside each modality, own panels (one modality -> bio_only).
+      scib_sc_tissue:
+        environment: host
+        script: scib
+        args: &bio
+          name: poster_sc_tissue
+          models: *models
+          variant: own_panel
+          bio_only: true
+          modalities: [sc]
+          per_modality: ["sc=all"]
+      scib_bulk_tissue:
+        environment: host
+        script: scib
+        args:
+          <<: *bio
+          name: poster_bulk_tissue
+          modalities: [bulk]
+          per_modality: ["bulk=all"]
+      # Link metrics (pseudobulk vs its cells, test pairs) + ONE summary table with the
+      # scIB runs above -> results/integration/poster/integration.{png,pdf}. As in the
+      # leiden_s1 evaluations: no row filter (paired bulk rows that curate left "unknown"
+      # keep their links); label_filter only decides which labels count as a key's tissue.
+      summary:
+        environment: host
+        script: integration
+        drop: [filter, n_jobs, skip_metrics]
+        args:
+          name: poster
+          models: *models
+          label_filter: *curated
+          min_cells: 15          # pseudobulks are kept with 15 test cells (pairs up to 50)
+          scib_runs: [poster_bulk_pb, poster_sc_pb, poster_sc_bulk, poster_all, poster_sc_tissue,
+                      poster_bulk_tissue]
+          # The figure's columns, in order (summary.csv keeps all, links included).
+          columns: ["poster_bulk_pb:batch", "poster_sc_pb:batch", "poster_sc_bulk:batch",
+                    "poster_sc_tissue:bio=sc tissue", "poster_bulk_tissue:bio=bulk tissue",
+                    "poster_all:bio=sc-bulk-pb"]

@@ -75,6 +75,21 @@ LEVEL_NAMES = {MOD_SC: "cells", MOD_PB: "pb", MOD_BULK: "bulk"}
 SCIB_AGGREGATES = {"batch": "Batch correction", "bio": "Bio conservation", "total": "Total"}
 
 
+# Link columns of the figure: key -> (header, section, better). Pairs carry no curated tissue
+# (their cells and pseudobulks are labelled "paired"), so their columns rank among all
+# paired candidates; rank_tissue stays in the CSVs.
+LINK_COLS = {
+    "pb_cells_top1": ("top-1", "Pseudobulk vs its cells", "max"),
+    "pb_cells_rank": ("rank", "Pseudobulk vs its cells", "min"),
+    "pb_cells_rank_tissue": ("rank in tissue", "Pseudobulk vs its cells", "min"),
+    "pair_pb_bulk_top1": ("pb→bulk top-1", "Pairs: rank", "max"),
+    "pair_cells_pb_rank": ("cells→pb", "Pairs: rank", "min"),
+    "pair_pb_bulk_rank": ("pb→bulk", "Pairs: rank", "min"),
+    "pair_cells_bulk_rank": ("cells→bulk", "Pairs: rank", "min"),
+}
+SCIB_SECTIONS = {"batch": "scIB batch", "bio": "scIB bio", "total": "scIB total"}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Link metrics between single cells, pseudobulk and bulk, "
                                             "plus a summary with the scIB scores.")
@@ -93,6 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="scIB analyses (results/scib_benchmark/<name>/) whose aggregates join the summary. "
                         "GROUP=NAME1,NAME2 merges runs made over different models into one column group: "
                         "each model takes its values from the first run listing it")
+    p.add_argument("--columns", nargs="*", default=[], metavar="KEY|RUN:AGG[=HEADER]",
+                   help="Columns of the figure, in order (default: every link column, the batch score "
+                        "of every scIB run, the bio score of the widest). KEY: a link column ("
+                        + ", ".join(LINK_COLS) + "). RUN:batch|bio|total[=HEADER]: an aggregate of a "
+                        "--scib-runs group, headed by its modalities unless HEADER is given. "
+                        "summary.csv keeps every column")
     p.add_argument("--links-from", nargs="*", default=[], metavar="NAME",
                    help="Reuse the link metrics of earlier analyses (results/integration/<name>/links.csv) "
                         "instead of reading embeddings: each model from the first analysis that has it")
@@ -393,34 +414,69 @@ def missing_edge_notes(links: pd.DataFrame) -> list[str]:
     return notes
 
 
+def table_columns(specs: list[str] | None, scib_meta: dict[str, dict], scib_groups: list[str] | None = None):
+    """The figure's ``Col`` list: ``specs`` in order (``--columns``), else the default
+    (every link column, each scIB run's batch score, the widest run's bio score).
+
+    ``scib_groups`` are the ``--scib-runs`` groups (default: those in ``scib_meta``); a group
+    named there but missing on disk is accepted (its column has no values and is not drawn).
+    Exits on a bad spec."""
+    from evaluate._plot_style import Col
+
+    if not specs:
+        cols = [Col(k, *v) for k, v in LINK_COLS.items()]
+        names = list(scib_meta)
+        for name in names:
+            cols.append(Col(f"scib_{name}_batch", scib_header(name, scib_meta[name]), SCIB_SECTIONS["batch"], "max"))
+        if names:  # bio conservation of the widest run (the one with the most modalities)
+            widest = max(names, key=lambda n: len(scib_meta[n].get("modalities") or []))
+            cols.append(Col(f"scib_{widest}_bio", scib_header(widest, scib_meta[widest]), SCIB_SECTIONS["bio"], "max"))
+        return cols
+    groups = list(scib_meta) if scib_groups is None else list(scib_groups)
+    cols, seen = [], set()
+    for spec in specs:
+        if spec in LINK_COLS:
+            key, col = spec, Col(spec, *LINK_COLS[spec])
+        else:
+            ref, eq, header = spec.partition("=")
+            run, colon, agg = ref.rpartition(":")
+            if not colon or not run:
+                sys.exit(f"Error: --columns {spec!r}: not a link column ({', '.join(LINK_COLS)}) "
+                         "nor RUN:batch|bio|total[=HEADER]")
+            if agg not in SCIB_SECTIONS:
+                sys.exit(f"Error: --columns {spec!r}: aggregate {agg!r} is not one of {list(SCIB_SECTIONS)}")
+            if run not in groups:
+                sys.exit(f"Error: --columns {spec!r}: {run!r} is not a --scib-runs group ({groups})")
+            if eq and not header.strip():
+                sys.exit(f"Error: --columns {spec!r}: empty header after '='")
+            key = f"scib_{run}_{agg}"
+            col = Col(key, header.strip() if eq else scib_header(run, scib_meta.get(run, {})),
+                      SCIB_SECTIONS[agg], "max")
+        if key in seen:
+            sys.exit(f"Error: --columns {spec!r}: column given twice")
+        seen.add(key)
+        cols.append(col)
+    return cols
+
+
 def figure(summary: pd.DataFrame, labels: dict[str, str], scib_meta: dict[str, dict], args,
            notes: list[str] | None = None):
-    from evaluate._plot_style import Col, draw_metric_table, highlight_note
+    from evaluate._plot_style import draw_metric_table, highlight_note
 
-    # Pairs carry no curated tissue (their cells and pseudobulks are labelled "paired"),
-    # so their columns rank among all paired candidates; rank_tissue stays in the CSVs.
-    cols = [
-        Col("pb_cells_top1", "top-1", "Pseudobulk vs its cells", "max"),
-        Col("pb_cells_rank", "rank", "Pseudobulk vs its cells", "min"),
-        Col("pb_cells_rank_tissue", "rank in tissue", "Pseudobulk vs its cells", "min"),
-        Col("pair_pb_bulk_top1", "pb→bulk top-1", "Pairs: rank", "max"),
-        Col("pair_cells_pb_rank", "cells→pb", "Pairs: rank", "min"),
-        Col("pair_pb_bulk_rank", "pb→bulk", "Pairs: rank", "min"),
-        Col("pair_cells_bulk_rank", "cells→bulk", "Pairs: rank", "min"),
-    ]
-    names = list(scib_meta)
-    for name in names:
-        cols.append(Col(f"scib_{name}_batch", scib_header(name, scib_meta[name]), "scIB batch", "max"))
-    if names:  # bio conservation of the widest run (the one with the most modalities)
-        widest = max(names, key=lambda n: len(scib_meta[n].get("modalities") or []))
-        cols.append(Col(f"scib_{widest}_bio", scib_header(widest, scib_meta[widest]), "scIB bio", "max"))
+    groups = list(parse_scib_specs(args.scib_runs)) if getattr(args, "scib_runs", None) else list(scib_meta)
+    cols = table_columns(getattr(args, "columns", None), scib_meta, groups)
+    # A column no model has (e.g. a scIB run missing on disk, warned about) is left out.
+    has_links = any(c.key in LINK_COLS for c in cols)
+    has_scib = any(c.key not in LINK_COLS for c in cols)
     row_names = [display_name(m, labels) for m in summary.index]
-    footnote = (f"Link metrics: cosine similarity between per-key mean embeddings ({args.part} split; cell means "
+    link_note = (f"Link metrics: cosine similarity between per-key mean embeddings ({args.part} split; cell means "
                 f"need >= {args.min_cells} cells), averaged over both directions. top-1: own partner is the "
                 "nearest (chance = 1/candidates). rank: normalized rank of the own partner among all "
                 "candidates (0 = nearest, 0.5 = chance); in tissue: among candidates of its curated tissue "
-                "only, i.e. sample identity beyond tissue. scIB: aggregate scores of each run "
-                "(batch = modality, label = tissue). n/a: the model lacks a modality. "
+                "only, i.e. sample identity beyond tissue. ")
+    scib_note = "scIB: aggregate scores of each run (batch = modality, label = tissue). "
+    footnote = ((link_note if has_links else "") + (scib_note if has_scib else "")
+                + "n/a: the model lacks a modality. "
                 + highlight_note(args.highlight_top)
                 + "".join(" " + n for n in (notes or [])))
     title = args.title or f"Integration: {args.name}"
@@ -432,6 +488,7 @@ def main(argv: list[str] | None = None) -> Path:
     args = parse_with_config(build_parser(), "integration", argv)
     if not args.models or not args.name:
         sys.exit("Error: give --models and --name")
+    table_columns(args.columns, {}, list(parse_scib_specs(args.scib_runs)))  # bad specs stop here
     layout = ExperimentLayout.from_root(args.root)
     out_dir = layout.integration_dir(args.name)
     labels = row_labels_or_exit(args, args.models)
@@ -521,6 +578,7 @@ def main(argv: list[str] | None = None) -> Path:
         "links_from": sources if args.links_from else None,
         "links_reused": reused or None,
         "scib_runs": {g: m.get("runs") for g, m in scib_meta.items()},
+        "columns": list(args.columns) or None,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     print(f"wrote {out_dir}")

@@ -88,6 +88,46 @@ from utils.sampling import describe_match, filter_mask, match_label_rows, parse_
 UNKNOWN_LABEL = "unknown"
 
 
+# --skip-metrics name -> (group, BioConservation / BatchCorrection keyword)
+SKIPPABLE_METRICS = {
+    "isolated_labels": ("bio", "isolated_labels"),
+    "silhouette_label": ("bio", "silhouette_label"),
+    "clisi": ("bio", "clisi_knn"),
+    "nmi_ari_kmeans": ("bio", "nmi_ari_cluster_labels_kmeans"),
+    "bras": ("batch", "bras"),
+    "ilisi": ("batch", "ilisi_knn"),
+    "graph_connectivity": ("batch", "graph_connectivity"),
+}
+
+
+def metric_flags(args) -> tuple[dict, dict | None]:
+    """``(BioConservation kwargs, BatchCorrection kwargs or None with --bio-only)``.
+
+    Exits when ``--skip-metrics`` leaves a group with no metric."""
+    skip = set(getattr(args, "skip_metrics", None) or [])
+    bio = {
+        # With --shared-labels every label is in every batch, so "isolated" would mean all.
+        "isolated_labels": not (args.bio_only or args.shared_labels), "silhouette_label": True,
+        "clisi_knn": True, "nmi_ari_cluster_labels_kmeans": True,
+        "nmi_ari_cluster_labels_leiden": args.leiden,
+    }
+    batch = None if args.bio_only else {
+        "bras": True, "ilisi_knn": True, "graph_connectivity": True, "kbet_per_label": args.kbet,
+        "pcr_comparison": args.pre_integrated is not None,
+    }
+    for name in skip:
+        group, key = SKIPPABLE_METRICS[name]
+        if group == "bio":
+            bio[key] = False
+        elif batch is not None:
+            batch[key] = False
+    if not any(bio.values()):
+        sys.exit(f"Error: --skip-metrics {sorted(skip)} leaves no bio-conservation metric")
+    if batch is not None and not any(batch.values()):
+        sys.exit(f"Error: --skip-metrics {sorted(skip)} leaves no batch-correction metric")
+    return bio, batch
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="scIB integration benchmark across modalities.")
     parser.add_argument("--root", type=Path, default=None, help="Experiments root")
@@ -109,6 +149,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Cells a label needs (with >= 2 batches) to count as usable by BRAS/kBET")
     parser.add_argument("--kbet", action="store_true", help="Also run kBET per label (slow)")
     parser.add_argument("--leiden", action="store_true", help="Also run Leiden NMI/ARI (slow)")
+    parser.add_argument("--skip-metrics", nargs="*", default=[], choices=sorted(SKIPPABLE_METRICS),
+                        metavar="METRIC",
+                        help="Benchmarker metrics not to compute: " + ", ".join(sorted(SKIPPABLE_METRICS))
+                             + " (the aggregates are the means of the others; kbet, leiden and PCR "
+                               "have their own flags)")
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true", help="Pre-flight report only; no scib_metrics needed")
@@ -235,7 +280,8 @@ def selection_settings(args, modalities: list[str]) -> dict:
             "match_labels": bool(getattr(args, "match_labels", False)),
             "match_cap": getattr(args, "match_cap", None),
             "per_modality": [] if getattr(args, "match_labels", False) else list(args.per_modality or []),
-            "seed": args.seed}
+            "seed": args.seed,
+            "skip_metrics": sorted(set(getattr(args, "skip_metrics", None) or []))}
 
 
 def selection_changes(meta_path: Path, args, modalities: list[str]) -> list[str]:
@@ -245,7 +291,7 @@ def selection_changes(meta_path: Path, args, modalities: list[str]) -> list[str]
         return []
     old = json.loads(meta_path.read_text(encoding="utf-8"))
     defaults = {"variant": None, "shared_labels": False, "match_labels": False, "match_cap": None,
-                "per_modality": [], "filters": {}}
+                "per_modality": [], "filters": {}, "skip_metrics": []}
     new = selection_settings(args, modalities)
     if new["match_labels"] and old.get("match_labels"):
         old_pm = []  # ignored when matching
@@ -326,15 +372,11 @@ def run_benchmark(adata, args, row_keys: list[str], pre_key: str | None):
     except ImportError:
         sys.exit("Error: scib_metrics is not installed here; it lives in the bulkFM conda env "
                  "(scib_benchmark.sh activates it). --dry-run works without it.")
+    bio, batch = metric_flags(args)
     bm = Benchmarker(
         adata, batch_key=args.batch_key, label_key=args.label_key, embedding_obsm_keys=row_keys,
-        bio_conservation_metrics=BioConservation(
-            # With --shared-labels every label is in every batch, so "isolated" would mean all.
-            isolated_labels=not (args.bio_only or args.shared_labels), silhouette_label=True, clisi_knn=True,
-            nmi_ari_cluster_labels_kmeans=True, nmi_ari_cluster_labels_leiden=args.leiden),
-        batch_correction_metrics=None if args.bio_only else BatchCorrection(
-            bras=True, ilisi_knn=True, graph_connectivity=True, kbet_per_label=args.kbet,
-            pcr_comparison=args.pre_integrated is not None),
+        bio_conservation_metrics=BioConservation(**bio),
+        batch_correction_metrics=None if batch is None else BatchCorrection(**batch),
         # Benchmarker computes a PCA of X when no reference is given; these files hold no
         # X, so without --pre-integrated the first row stands in (PCR is off then, and
         # always with --bio-only).
@@ -375,6 +417,7 @@ def main(argv: list[str] | None = None) -> Path:
     if args.bio_only and args.pre_integrated:
         sys.exit(f"Error: --pre-integrated only serves PCR (batch correction); drop it with --bio-only, "
                  f"or list '{args.pre_integrated}' under --models to show it as a baseline row")
+    metric_flags(args)  # refuses a group left empty by --skip-metrics before anything loads
     rows = [validate_model_name(m) for m in dict.fromkeys(args.models)]
     if args.pre_integrated in rows:
         print(f"  '{args.pre_integrated}' is the pre-integrated reference and also a row (unintegrated baseline)")
@@ -405,7 +448,7 @@ def main(argv: list[str] | None = None) -> Path:
         changed = selection_changes(out_dir / "meta.json", args, modalities)
         if changed:
             # Other rows (e.g. matching switched on): stored metrics are not comparable.
-            print(f"[compute] every row: the stored scib.csv used another row selection ({changed}); "
+            print(f"[compute] every row: the stored scib.csv used another row selection or metric set ({changed}); "
                   f"recomputing all models instead of merging")
             stored = None
     if stored is not None:
@@ -452,6 +495,7 @@ def main(argv: list[str] | None = None) -> Path:
         "match_labels": args.match_labels, "match_cap": args.match_cap,
         "matched_per_label": getattr(args, "_matched_per_label", None),
         "n_rows": int(len(obs)), "kbet": args.kbet, "leiden": args.leiden, "bio_only": args.bio_only,
+        "skip_metrics": sorted(set(args.skip_metrics or [])),
         "panel_hashes": hashes, "xla_flags": xla_flags,
         "computed": todo, "reused": [r for r in rows if r not in todo],
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), **summary,

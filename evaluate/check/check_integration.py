@@ -241,6 +241,8 @@ def main() -> None:
     check_link_metrics()
     with tempfile.TemporaryDirectory() as tmp:
         check_reuse(tmp)
+    check_skip_metrics()
+    check_table_columns()
     try:
         import anndata  # noqa: F401
     except ImportError:
@@ -411,6 +413,85 @@ def main() -> None:
     check("--xla-autotune leaves XLA_FLAGS alone", scib_benchmark.configure_xla(True, env) == "" and "XLA_FLAGS" not in env)
     check("--xla-autotune parses", scib_benchmark.build_parser().parse_args(["--xla-autotune"]).xla_autotune)
     finish()
+
+
+def check_skip_metrics() -> None:
+    import types as _types
+
+    print("\n-- --skip-metrics --")
+    parse = scib_benchmark.build_parser().parse_args
+    args = parse(["--skip-metrics", "clisi", "ilisi", "--pre-integrated", "pca"])
+    bio, batch = scib_benchmark.metric_flags(args)
+    check("clisi / ilisi off, the others on",
+          not bio["clisi_knn"] and not batch["ilisi_knn"] and bio["silhouette_label"] and batch["bras"]
+          and batch["graph_connectivity"] and batch["pcr_comparison"])
+    bio0, batch0 = scib_benchmark.metric_flags(parse([]))
+    check("no skip: every default metric on", bio0["clisi_knn"] and batch0["ilisi_knn"])
+    check("unknown metric refused", raises(lambda: parse(["--skip-metrics", "kbet"]), SystemExit))
+    check("--bio-only: a batch metric skip is harmless",
+          scib_benchmark.metric_flags(parse(["--bio-only", "--skip-metrics", "ilisi"]))[1] is None)
+    check("every bio metric skipped refused", raises(lambda: scib_benchmark.metric_flags(parse(
+        ["--skip-metrics", "silhouette_label", "clisi", "nmi_ari_kmeans", "isolated_labels"])), SystemExit))
+    check("every batch metric skipped refused", raises(lambda: scib_benchmark.metric_flags(parse(
+        ["--skip-metrics", "bras", "ilisi", "graph_connectivity"])), SystemExit))
+    # run_benchmark passes the flags to a stub scib_metrics.benchmark.
+    seen: dict = {}
+
+    class _Bench:
+        def __init__(self, *a, **kw):
+            seen["bench"] = kw
+
+        def benchmark(self):
+            pass
+
+    mod = _types.ModuleType("scib_metrics.benchmark")
+    mod.BioConservation = lambda **kw: seen.setdefault("bio", kw)
+    mod.BatchCorrection = lambda **kw: seen.setdefault("batch", kw)
+    mod.Benchmarker = _Bench
+    saved = {k: sys.modules.get(k) for k in ("scib_metrics", "scib_metrics.benchmark")}
+    sys.modules["scib_metrics"] = _types.ModuleType("scib_metrics")
+    sys.modules["scib_metrics.benchmark"] = mod
+    try:
+        scib_benchmark.run_benchmark(None, args, ["m1"], "pca")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+    check("run_benchmark: Benchmarker gets the flags",
+          seen["bio"]["clisi_knn"] is False and seen["batch"]["ilisi_knn"] is False
+          and seen["bio"]["silhouette_label"] is True)
+    with tempfile.TemporaryDirectory() as tmp:
+        meta = Path(tmp) / "meta.json"
+        meta.write_text(json.dumps({"modalities": ["bulk", "pseudobulk"], "part": "test", "batch_key": "modality",
+                                    "label_key": "tissue_general", "filters": {}, "per_modality": [],
+                                    "shared_labels": False, "seed": 0}), encoding="utf-8")
+        changed = scib_benchmark.selection_changes(meta, args, ["bulk", "pseudobulk"])
+        check("a stored run with every metric counts as another metric set",
+              any(c.startswith("skip_metrics") for c in changed))
+        check("no skip matches a stored run from before the option",
+              scib_benchmark.selection_changes(meta, parse([]), ["bulk", "pseudobulk"]) == [])
+
+
+def check_table_columns() -> None:
+    print("\n-- integration --columns --")
+    meta = {"r_bp": {"modalities": ["bulk", "pseudobulk"]}, "r_all": {"modalities": ["sc", "pseudobulk", "bulk"]},
+            "r_sc": {"modalities": ["sc"]}}
+    keys = [c.key for c in integration.table_columns([], meta)]
+    check("default: links, every batch, the widest bio",
+          keys == list(integration.LINK_COLS) + ["scib_r_bp_batch", "scib_r_all_batch", "scib_r_sc_batch",
+                                                 "scib_r_all_bio"])
+    cols = integration.table_columns(["r_sc:bio=sc tissue", "r_bp:batch", "pb_cells_rank", "r_all:total"], meta)
+    check("specs kept in order", [c.key for c in cols] == ["scib_r_sc_bio", "scib_r_bp_batch", "pb_cells_rank",
+                                                           "scib_r_all_total"])
+    check("=HEADER overrides, default header = modalities",
+          cols[0].header == "sc tissue" and cols[1].header == "bulk-pb" and cols[0].group == "scIB bio")
+    check("link column keeps its header", cols[2].header == "rank" and cols[2].best == "min")
+    check("a group missing on disk is accepted",
+          [c.key for c in integration.table_columns(["gone:batch"], meta, ["gone", "r_bp"])] == ["scib_gone_batch"])
+    for bad in (["nope"], ["r_bp:mean"], ["other:batch"], ["r_bp:batch", "r_bp:batch"], ["r_bp:bio="]):
+        check(f"bad spec {bad} refused", raises(lambda b=bad: integration.table_columns(b, meta), SystemExit))
 
 
 def _fake_results(out: Path, bio_only: bool = False) -> None:

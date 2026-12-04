@@ -919,8 +919,9 @@ plus obs. `plot_alignment` fits ONE UMAP over all modalities and refuses files w
     (`DRAW_ORDER`). `plot_alignment --draw-order bulk pseudobulk` (config `draw_order:`;
     `render.resolve_draw_order`) reorders the listed modalities within their slots, here
     putting pseudobulk over bulk. File names do not change, so combine it with `--tag`.
-    `evaluate/configs/poster_evaluation.yaml` uses it (six models, all-row and matched
-    alignment UMAPs tagged `poster*`, scIB runs `poster_<set>`, from embeddings on disk).
+    `evaluate/configs/poster_evaluation.yaml` uses it (all-row and matched alignment UMAPs
+    tagged `poster*`, scIB runs `poster_<set>` plus own-panel bio runs, all without cLISI /
+    iLISI, and a summary with chosen scIB columns, from embeddings on disk).
   - `plot_alignment --paired-only` colors by pair only, unless `--color` is given. It uses
     `PAIRED_STYLE`: bulk and pseudobulk larger than the cells, with a bold black edge
     (`draw_umap_panels(marker_style=...)` sets the table explicitly).
@@ -1148,6 +1149,11 @@ python -m evaluate.integration.scib_benchmark --name tissue_s0_test --plot-only 
   (several are pooled); without the flag one modality is refused. The table has a "Bio
   conservation" score and no "Total". `--kbet` and `--pre-integrated` are refused with
   it; list `pca` under `--models` to show it as a baseline row.
+- **Skipping metrics** (`--skip-metrics`, config `skip_metrics:`): `isolated_labels`,
+  `silhouette_label`, `clisi`, `nmi_ari_kmeans`, `bras`, `ilisi`, `graph_connectivity` are not
+  computed (`metric_flags`); the Bio / Batch aggregates are the means of the rest. A group
+  left with no metric is refused. `meta.json` records `skip_metrics`, and a stored run with
+  another metric set is recomputed for every model, never merged.
 - **`n_jobs` is 1** by default (`--n-jobs`), and every config sets 1.
 - **XLA autotuning off by default.** scib_metrics' JAX stalled for minutes per metric on the
   GPU nodes while XLA autotuned kernels ("Very slow compile?"). `--xla_gpu_autotune_level=0`
@@ -1213,6 +1219,11 @@ python -m evaluate.integration.integration --name leiden_s1 --models m1 m2 pca_l
     - It is recorded in the manifest (`missing_link_columns`).
     - An edge n/a for every model is named in the figure footnote, since its columns drop
       out of the table.
+  - **Chosen columns** (`--columns`, config `columns:`): the figure's columns in order, each a
+    link column key (`integration.LINK_COLS`, e.g. `pb_cells_rank`) or
+    `RUN:batch|bio|total[=HEADER]` for a `--scib-runs` group (header = its modalities unless
+    given). Without it, the default above. `summary.csv` keeps every column; the manifest
+    records `columns`. Bad specs stop the run before anything loads.
   - Shading: `--highlight-top` (see "Metric tables" below).
   - **From saved results only** (`--links-from NAME ...`): the link metrics are read from
     earlier analyses' `links.csv`, with no embedding read. Each model's rows come from the
