@@ -114,6 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cv-metrics", nargs="+", default=None,
                         help=f"cv_barplot: the metrics drawn, one panel each, in this order "
                              f"(default: {' '.join(CV_METRICS)})")
+    parser.add_argument("--cv-columns", type=int, default=None,
+                        help="cv_barplot: panels per row (default: as many as fit in about 18 inches)")
     parser.add_argument("--highlight-top", type=int, default=DEFAULT_HIGHLIGHT_TOP,
                         help="Metric tables: shade the top N values of each column, darker = better (0 = no shading; the best stays bold)")
     parser.add_argument("--formats", nargs="+", default=["png", "pdf"], help="Figure file formats")
@@ -314,16 +316,17 @@ def fold_summary(runs: dict[str, dict], table: pd.DataFrame, rows: list[str],
 
 
 def plot_cv_barplot(folds: pd.DataFrame, rows: list[str], suite: str, max_width: float = 18.0,
-                    labels: dict[str, str] | None = None):
+                    labels: dict[str, str] | None = None, n_cols: int | None = None):
     """One panel per metric, in the order of ``folds``, bars = ``rows`` in the given order,
-    error bars = SD over folds. Panels wrap to stay within about ``max_width`` inches."""
+    error bars = SD over folds. Panels wrap to stay within about ``max_width`` inches, or
+    ``n_cols`` per row when given (``--cv-columns``)."""
     from matplotlib.patches import Patch
 
     plt = pyplot()
     metrics = list(dict.fromkeys(folds["metric"]))
     colors = dict(zip(rows, series_colors(len(rows))))
     panel_w = max(2.2, 0.3 * len(rows) + 0.8)
-    n_cols = max(1, min(len(metrics), int(max_width // panel_w)))
+    n_cols = min(len(metrics), n_cols) if n_cols else max(1, min(len(metrics), int(max_width // panel_w)))
     n_lines = -(-len(metrics) // n_cols)
     fig, axes = plt.subplots(n_lines, n_cols, figsize=(panel_w * n_cols, 3.0 * n_lines + 0.4),
                              squeeze=False)
@@ -408,6 +411,8 @@ def main(argv: list[str] | None = None) -> Path | None:
     models = select_models(args.models, available, lambda r: C.has_probe(layout, args.suite, r))
     plots = select_plots(args.plots)
     cv_metrics = select_cv_metrics(args.cv_metrics)
+    if args.cv_columns is not None and args.cv_columns < 1:
+        sys.exit(f"Error: --cv-columns must be at least 1, got {args.cv_columns}")
 
     runs, references = C.load_runs(layout, args.suite, models, args.reference,
                                    args.geneicl_repo, args.geneicl_results)
@@ -440,7 +445,7 @@ def main(argv: list[str] | None = None) -> Path | None:
                 skipped[plot] = "no per-fold scores on the shared tasks"
                 print(f"  [skip] {plot}: no per-fold scores on the shared tasks")
                 continue
-            fig = plot_cv_barplot(folds, plotted, args.suite, labels=labels)
+            fig = plot_cv_barplot(folds, plotted, args.suite, labels=labels, n_cols=args.cv_columns)
         else:
             metric = plot[len("heatmap_"):]
             mat = heatmap_matrix(table, metric, rows)
@@ -456,7 +461,8 @@ def main(argv: list[str] | None = None) -> Path | None:
         "models": C.plain_models(models), "rows": models, "references": references,
         "plots": written, "skipped": skipped, "n_tasks_dropped": dropped,
         "highlight_top": args.highlight_top, "row_labels": labels,
-        **({"cv_metrics": list(dict.fromkeys(folds["metric"]))} if CV_BARPLOT in written else {}),
+        **({"cv_metrics": list(dict.fromkeys(folds["metric"])), "cv_columns": args.cv_columns}
+           if CV_BARPLOT in written else {}),
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }, indent=2), encoding="utf-8")
     print(f"wrote {out_dir}")

@@ -116,7 +116,10 @@ See `debug.sh` for a complete example with all common parameters. Key parameters
   - stage 2: `align_dat` and the combos paired + aggregation (InfoNCE) + one of CDD /
     contrastive / DAT (`align_combo_cdd`, `_contrastive`, `_dat`), then two follow-ups of
     `align_combo_cdd`: `align_combo_cdd_agg2` (aggregation weight 8) and
-    `align_combo_cdd_contrastive` (+ contrastive at half weight, 2.05).
+    `align_combo_cdd_contrastive` (+ contrastive at half weight, 2.05);
+  - each alignment loss + aggregation InfoNCE (weight 4, no paired batches): `align_cdd_agg`,
+    `align_contrastive_agg`, `align_dat_agg`, `align_mmd_agg`; and `align_combo_mmd`
+    (paired + aggregation InfoNCE + MMD, the fourth combo).
 
   The loss weights are calibrated by `align_calib` (see "Calibrating loss weights").
   - **Batches** (every run, controls included): 128 rows = 51 bulk + 51 pseudobulk + 26
@@ -1152,8 +1155,10 @@ python -m evaluate.integration.scib_benchmark --name tissue_s0_test --plot-only 
 - **Skipping metrics** (`--skip-metrics`, config `skip_metrics:`): `isolated_labels`,
   `silhouette_label`, `clisi`, `nmi_ari_kmeans`, `bras`, `ilisi`, `graph_connectivity` are not
   computed (`metric_flags`); the Bio / Batch aggregates are the means of the rest. A group
-  left with no metric is refused. `meta.json` records `skip_metrics`, and a stored run with
-  another metric set is recomputed for every model, never merged.
+  left with no metric is refused. `meta.json` records `skip_metrics`. With `recompute: false`,
+  the stored `scib.csv` decides (`align_stored_metrics`, not meta.json): its rows are reused
+  minus the columns of skipped metrics (aggregates rebuilt on merge); a metric computed now
+  that the stored table lacks has every model recomputed.
 - **`n_jobs` is 1** by default (`--n-jobs`), and every config sets 1.
 - **XLA autotuning off by default.** scib_metrics' JAX stalled for minutes per metric on the
   GPU nodes while XLA autotuned kernels ("Very slow compile?"). `--xla_gpu_autotune_level=0`
@@ -1284,10 +1289,33 @@ python -m evaluate.geneicl.plot_benchmark --name main [--models unified_v1 pca] 
   probe key (`cancerfoundation`, or `cf_<embedder>`), never the model name, so a rename
   only moves directories. `--datasets` scores a subset through a filtered copy of the
   index (`_suite_subset/`; the probe reads no `datasets/` in embedding mode). `run.json`
-  records the GeneICL commit, the key and the panel hashes.
+  records the GeneICL commit, the key, the probe and the panel hashes.
+- **The default probe flattens models.** Its elastic net has a fixed penalty (alpha 1 on
+  unscaled targets, C 1), so on low-variance targets (CCLE IC50 x10, GTEx telomere length,
+  TARGET MRD) every embedding predicts a constant: R2 about 0, Spearman NaN. StandardScaler +
+  PCA-95% also gives near-silent embedding dimensions the weight of informative ones. On
+  the local suite, one set of 50 gene PCs scored R2 0.00 or up to 0.35 on CCLE depending only on
+  its rotation, and padding it with low-variance noise dimensions dropped AUROC from 0.66 to 0.56.
+- **`run_probe --probe tuned`**: `_probe_shim.py` (env `CF_PROBE_TUNED=1`) also puts the key
+  in `benchmark.py`'s `CLASSICAL`, so its own tuned path runs on the embeddings (50-candidate
+  random search, inner 5-fold CV, PCA-90%), on the same outer folds. That is the protocol of
+  `ref:en` (tuned EN on genes). Results go to the run tag `tuned`
+  (`<model>/tuned/`, row `<model>@tuned`, labelled `<label> (tuned)`). Steps
+  `geneicl_probe_tuned` / `geneicl_compare_tuned` / `geneicl_plot_tuned` in both leiden_s1
+  configs (the alignment one reads `unified_baseline@tuned` and `pca@tuned` from the baselines
+  one), and `geneicl_*_vs_unified_tuned` in `compare_models.yaml`. `plot_benchmark --models`
+  accepts `model@tag` rows whose probe files exist; its and compare's manifests list plain
+  names under `"models"` and the rows under `"rows"`.
 - **Compare.** It takes the tasks every row scored, averages folds and then tasks, and
   reports AUROC / AUPRC / balanced accuracy / MCC / macro F1, Spearman / Pearson / R2, the
   pooled out-of-fold R2 (the paper's regression number) and the mean per-task rank.
+  **Each suite mean is over the tasks where every row has a finite value of that metric**
+  (`complete_tasks`; `fold_summary` uses the same tasks), so a row that predicts a constant
+  (no Spearman) is not averaged over only its easy tasks. `per_task.csv` has
+  `pred_constant` (all folds NaN Spearman, or constant OOF predictions); the summary has
+  `reg_n_corr_tasks` (tasks the correlation means use) and `reg_n_constant` (per row, also a
+  "Constant" column of the summary table, explained in its footnote). A `[warn]` names the
+  tasks left out.
   `--reference` adds GeneICL's own `<tag>_*.csv` from its `eval/benchmark/results/` as
   `ref:<tag>` rows, listed in the manifest apart from `"models"`.
 - **Figures** (`plot_benchmark.py`). It recomputes the tables with `compare`'s own
@@ -1305,7 +1333,8 @@ python -m evaluate.geneicl.plot_benchmark --name main [--models unified_v1 pca] 
   (the suite mean, as in the summary) with an error bar = SD over the CV folds of the
   per-fold suite value (fold k = mean over the shared tasks of fold k's score;
   `fold_summary`, numbers in `cv_folds.csv`). `--cv-metrics` (config `cv_metrics:`) picks
-  its panels and their order; the bars follow `--models`, then `--reference`. Pooled OOF
+  its panels and their order, `--cv-columns N` (`cv_columns:`) the panels per row (default:
+  as many as fit in about 18 inches); the bars follow `--models`, then `--reference`. Pooled OOF
   R2 and the ranks have no per-fold value and are refused there.
   `compare_models.yaml` step `geneicl_plot_cv` (name `baselines_vs_alignment_cv`) takes
   both lists from `definitions` (`geneicl_cv_models`, `geneicl_cv_metrics`). A metric no row has is skipped and recorded in

@@ -373,6 +373,24 @@ def check_plot(tmp: Path, layout: ExperimentLayout) -> None:
           list(dict.fromkeys(cv_folds["metric"])) == ["spearman", "auroc"]
           and cv_manifest["cv_metrics"] == ["spearman", "auroc"])
     check("CV bars follow the --models order", cv_folds["row"].tolist()[:2] == ["fake2", "fake"])
+    four = ["auroc", "balanced_accuracy", "pearson", "r2"]
+    one_metric = cv_folds[cv_folds["metric"] == "auroc"]
+    grid_folds = pd.concat([one_metric.assign(metric=m) for m in four], ignore_index=True)
+
+    def grid(**kw):
+        fig = plot_benchmark.plot_cv_barplot(grid_folds, ["fake2", "fake"], "benchmark", **kw)
+        shape = {(round(ax.get_position().y0, 3), round(ax.get_position().x0, 3))
+                 for ax in fig.axes if ax.get_visible()}
+        return len({y for y, _ in shape}), len({x for _, x in shape})
+
+    check("--cv-columns 2: four metrics in a 2x2 grid", grid(n_cols=2) == (2, 2))
+    check("without --cv-columns the panels stay in one row", grid() == (1, 4))
+    grid_out = plot_benchmark.main(root + ["--name", "cv_grid", "--plots", "cv_barplot",
+                                           "--cv-metrics", *four, "--cv-columns", "2"])
+    check("--cv-columns recorded in the manifest",
+          json.loads((grid_out / "manifest.json").read_text(encoding="utf-8"))["cv_columns"] == 2)
+    check("--cv-columns 0 refused", raises(lambda: plot_benchmark.main(
+        root + ["--name", "cv_bad", "--plots", "cv_barplot", "--cv-columns", "0"]), SystemExit))
     labelled = plot_benchmark.main(root + ["--name", "labelled", "--plots", "cv_barplot", "summary_table",
                                            "--row-labels", "fake=Fake model", "fake2=Second"])
     lab_manifest = json.loads((labelled / "manifest.json").read_text(encoding="utf-8"))
