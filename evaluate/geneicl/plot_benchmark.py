@@ -101,13 +101,16 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"GeneICL checkout, for --reference (default: ${S.GENEICL_ENV_VAR}, else ../GeneICL)")
     parser.add_argument("--geneicl-results", type=Path, default=None,
                         help="Directory of GeneICL's <tag>_<task_type>.csv (default: <geneicl>/eval/benchmark/results)")
+    parser.add_argument("--extra-results", type=Path, nargs="*", default=[],
+                        help="More directories of <tag>_<task_type>.csv, searched after --geneicl-results")
     parser.add_argument("--suite", default="benchmark", choices=list(S.SUITES))
     parser.add_argument("--name", default=None,
                         help="Name of this comparison (required): results/geneicl_<suite>/_plots/<name>/")
     parser.add_argument("--models", nargs="*", default=[],
                         help="Models to plot (default: every model with run_probe results on the suite)")
     parser.add_argument("--reference", nargs="*", default=[],
-                        help="GeneICL result tags shown alongside (e.g. scfoundation en)")
+                        help="GeneICL result tags shown alongside (e.g. scfoundation en); "
+                             "NAME=TAG1+TAG2 is the row ref:NAME, the per-fold mean of those runs")
     parser.add_argument("--plots", nargs="*", default=[],
                         help=f"Plots to draw (default: all): {', '.join(PLOTS)}; or the groups "
                              f"{', '.join(PLOT_GROUPS)}")
@@ -415,7 +418,7 @@ def main(argv: list[str] | None = None) -> Path | None:
         sys.exit(f"Error: --cv-columns must be at least 1, got {args.cv_columns}")
 
     runs, references = C.load_runs(layout, args.suite, models, args.reference,
-                                   args.geneicl_repo, args.geneicl_results)
+                                   args.geneicl_repo, args.geneicl_results, args.extra_results)
     table, dropped = C.per_task_table(runs)
     rows = list(runs)
     labels = row_labels_or_exit(args, rows)
@@ -459,6 +462,7 @@ def main(argv: list[str] | None = None) -> Path | None:
     (out_dir / ASSESSMENT_MANIFEST).write_text(json.dumps({
         "analysis": "geneicl_plot", "suite": args.suite, "name": args.name,
         "models": C.plain_models(models), "rows": models, "references": references,
+        "reference_sources": C.reference_sources(runs),
         "plots": written, "skipped": skipped, "n_tasks_dropped": dropped,
         "highlight_top": args.highlight_top, "row_labels": labels,
         **({"cv_metrics": list(dict.fromkeys(folds["metric"])), "cv_columns": args.cv_columns}

@@ -320,6 +320,58 @@ def check_shared_tasks() -> None:
     check("plain models of tagged rows", compare.plain_models(["a@tuned", "a", "b@cv43"]) == ["a", "b"])
 
 
+def check_extra_references(tmp: Path, layout: ExperimentLayout) -> None:
+    print("\n-- compare: references from extra directories, seed means --")
+
+    def write(d: Path, tag: str, auroc: dict, preds: dict, folds=(0, 1)) -> None:
+        d.mkdir(parents=True, exist_ok=True)
+        cls = [{"model": tag, "dataset": "D", "task_id": "D::c", "task_type": "classification",
+                "fold": f, "n_train": 8, "n_test": 4, "auroc": auroc[f]} for f in folds]
+        reg = [{"model": tag, "dataset": "D", "task_id": "D::r", "task_type": "regression",
+                "fold": f, "n_train": 8, "n_test": 4, "spearman": 0.5, "pearson": 0.5, "r2": 0.2}
+               for f in folds]
+        pd.DataFrame(cls).to_csv(d / f"{tag}_classification.csv", index=False)
+        pd.DataFrame(reg).to_csv(d / f"{tag}_regression.csv", index=False)
+        oof = [{"model": tag, "task_id": "D::r", "fold": f, "y_true": y, "pred": preds[f][i]}
+               for f in folds for i, y in enumerate([0.0, 1.0, 2.0, 3.0])]
+        pd.DataFrame(oof).to_csv(d / f"{tag}_regression.oof.csv", index=False)
+
+    main_dir, extra = tmp / "ref_main", tmp / "ref_extra"
+    good = {0: [0.0, 1.0, 2.0, 3.0], 1: [0.0, 1.0, 2.0, 3.0]}       # pooled R2 1
+    flat = {0: [1.5] * 4, 1: [1.5] * 4}                                # constant, pooled R2 0
+    write(main_dir, "dup", {0: 0.9, 1: 0.9}, good)
+    write(extra, "dup", {0: 0.1, 1: 0.1}, good)
+    write(extra, "s0", {0: 0.6, 1: 0.8}, good)
+    write(extra, "s1", {0: 0.8, 1: 1.0}, flat)
+    write(extra, "s2", {0: 0.7, 2: 0.7}, {0: good[0], 2: good[1]}, folds=(0, 2))
+    runs, used = compare.load_runs(layout, "benchmark", [], ["dup", "s0", "m=s0+s1"],
+                                   geneicl_results=main_dir, extra_results=[extra])
+    check("reference found only in an extra directory", "ref:s0" in runs)
+    check("the main directory wins over an extra one",
+          np.isclose(runs["ref:dup"]["classification"]["auroc"].mean(), 0.9))
+    check("seed-mean spec kept as given", used == ["dup", "s0", "m=s0+s1"] and "ref:m" in runs)
+    m = runs["ref:m"]["classification"].set_index("fold")["auroc"]
+    check("per-fold mean over the members", np.isclose(m[0], 0.7) and np.isclose(m[1], 0.9))
+    check("merged rows named after the reference", set(runs["ref:m"]["classification"]["model"]) == {"m"})
+    check("pooled R2 = mean of the members'", np.isclose(compare.run_pooled_r2(runs["ref:m"])["D::r"], 0.5))
+    check("constant only when constant in every member", compare.run_constant_tasks(runs["ref:m"]) == set()
+          and compare.run_constant_tasks(runs["ref:s0"]) == set())
+    table, _ = compare.per_task_table(runs)
+    check("merged row in the per-task table", np.isclose(
+        table[(table["row"] == "ref:m") & (table["task_type"] == "classification")]["auroc"].iloc[0], 0.8))
+    src = compare.reference_sources(runs)
+    check("sources name each tag's directory", src["dup"] == str(main_dir) and src["s1"] == str(extra))
+    try:
+        compare.load_runs(layout, "benchmark", [], ["bad=s0+s2"], geneicl_results=main_dir,
+                          extra_results=[extra])
+        check("members with other folds refused", False)
+    except SystemExit as exc:
+        check("members with other folds refused", "same" in str(exc))
+    runs, used = compare.load_runs(layout, "benchmark", [], ["x=s0+missing"], geneicl_results=main_dir,
+                                   extra_results=[extra])
+    check("a spec with a missing member is skipped", used == [] and not runs)
+
+
 def check_plot(tmp: Path, layout: ExperimentLayout) -> None:
     print("\n-- plot_benchmark --")
     import shutil
@@ -571,6 +623,7 @@ def main() -> None:
             check_probe(tmp, repo, layout)
             check_compare(tmp, repo, suite, layout)
             check_shared_tasks()
+            check_extra_references(tmp, layout)
             check_plot(tmp, layout)
     finally:
         EMBEDDERS.pop("_geneicl_fake", None)
